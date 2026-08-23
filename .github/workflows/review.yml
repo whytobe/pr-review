@@ -1,0 +1,69 @@
+# Reusable PR-review workflow. Consuming repos call this from a tiny caller
+# workflow; see README.md ("Adopt in a repo"). All logic lives in this repo so
+# every consumer gets updates by bumping one ref.
+#
+# Trigger contract: callers invoke this on pull_request events. This job reads
+# the PR number from the event payload, so it only makes sense for
+# pull_request (opened/synchronize/labeled/unlabeled) triggers.
+name: PR review (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: >-
+          runs-on as a JSON array. Use ["ubuntu-latest"] for a cloud LLM
+          endpoint, or your self-hosted labels for a local one, e.g.
+          ["self-hosted","local-review"].
+        type: string
+        default: '["ubuntu-latest"]'
+      tooling_repo:
+        description: Full name of this tooling repo (owner/repo), checked out for the scripts and prompts
+        type: string
+        default: "whytobe/pr-review"
+      tooling_ref:
+        description: Ref of this tooling repo to check out (pin to match the @ref you call this workflow at)
+        type: string
+        default: "main"
+    secrets:
+      REVIEW_API_KEY:
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write   # PR conversation comments live under the issues API
+
+# One review at a time per PR: opening a PR fires opened + one labeled event
+# per label, and pushes fire synchronize — without this they race and can
+# duplicate the comment. cancel-in-progress keeps only the newest.
+concurrency:
+  group: pr-review-${{ github.repository }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    timeout-minutes: 30
+    steps:
+      - name: Check out review tooling
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.tooling_repo }}
+          ref: ${{ inputs.tooling_ref }}
+          path: tooling
+
+      - name: Review PR (hygiene + LLM profiles, then upsert one comment)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_API_KEY: ${{ secrets.REVIEW_API_KEY }}
+          # Model config is read from the CALLING repo's variables
+          # (Settings → Secrets and variables → Actions). Empty = tooling
+          # default (local Ollama + ornith:9b).
+          REVIEW_MODEL: ${{ vars.REVIEW_MODEL }}
+          REVIEW_BASE_URL: ${{ vars.REVIEW_BASE_URL }}
+          REVIEW_FORMAT: ${{ vars.REVIEW_FORMAT }}
+        run: >
+          bash tooling/scripts/run-review.sh
+          "${{ github.event.pull_request.number }}"
+          "${{ github.repository }}"

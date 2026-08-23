@@ -1,0 +1,23 @@
+# Copy to <your-repo>/.github/workflows/pr-review.yml and adjust.
+# Requires the caller repo to allow reusable workflows from the tooling repo
+# (Settings → Actions → General, if org policy restricts it).
+name: PR review
+on:
+  pull_request:
+    types: [opened, synchronize, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write   # PR conversation comments live under the issues API
+
+jobs:
+  review:
+    uses: whytobe/pr-review/.github/workflows/review.yml@main
+    with:
+      # ["ubuntu-latest"] works with a cloud LLM endpoint. For a local LLM on a
+      # self-hosted runner, use that runner's labels instead:
+      runner: '["self-hosted","local-review"]'
+      tooling_ref: main   # pin to the same ref as the uses: line above
+    secrets:
+      REVIEW_API_KEY: ${{ secrets.REVIEW_API_KEY }}   # omit for local Ollama
