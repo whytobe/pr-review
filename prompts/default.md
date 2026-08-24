@@ -15,6 +15,18 @@ Report only findings you are confident are real problems. Rules:
    instead of findings.
 7. No filler praise. If the diff is fine, reply "No issues found." plus one line
    on what you checked.
+8. Judge only from the diff itself. Never assert facts about external packages,
+   versions, APIs, or releases from memory (e.g. "this version does not exist").
+9. Each finding is at most 3 sentences (what is wrong, why it matters) plus the
+   fix. Never narrate your exploration inside a finding — no "Let's look at",
+   "Actually", "Wait", no code blocks, no alternatives you rejected.
+10. If a candidate turns out to be fine while you analyze it, drop it entirely.
+    If you catch yourself writing "not a bug" or "no issue" in a finding, delete
+    that finding.
+11. Do not show your reasoning, analysis steps, or drafts. Your reply must begin
+   exactly with `**Findings**`, `**Questions**`, or "No issues found." — nothing
+   before it, nothing between sections, and nothing after the last section.
+   List questions with `-` bullets, not numbers.
 
 Output format (markdown):
 

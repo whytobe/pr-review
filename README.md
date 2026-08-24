@@ -104,8 +104,8 @@ Ollama so it runs with zero setup. Empty values fall back to the default.
 | `REVIEW_MODEL` | `--model` | `ornith:9b` | Model id, passed through verbatim |
 | `REVIEW_FORMAT` | `--format` | `openai` | Response dialect: `openai` or `anthropic` |
 | `REVIEW_PROMPT_FILE` | `--prompt-file` | (built-in) | Path to a custom system prompt; overrides the built-in reviewer prompt |
-| `REVIEW_MAX_TOKENS` | `--max-tokens` | `2048` | Response length cap |
-| `REVIEW_MAX_DIFF_CHARS` | `--max-diff-chars` | `24000` | Diff truncation cap (warning on stderr when hit) |
+| `REVIEW_MAX_TOKENS` | `--max-tokens` | `4096` | Response length cap |
+| `REVIEW_MAX_DIFF_CHARS` | `--max-diff-chars` | `96000` | Diff truncation cap (warning on stderr when hit); override per repo via the `REVIEW_MAX_DIFF_CHARS` variable |
 | `REVIEW_TIMEOUT` | `--timeout` | `600` | Request timeout, seconds |
 
 ## Runner prerequisites
@@ -120,6 +120,11 @@ endpoint the runner must also reach it (e.g. Ollama on the same machine).
   Contact handle, Acceptance criteria filled-or-n/a, Evidence complete.
 - **Profiles map 1:1 to prompt files** — adding a review dimension is adding a
   file in `prompts/` and a label; no code change.
+- **Thinking-mode reasoning is suppressed at two layers** — review.py sends
+  `chat_template_kwargs: {"enable_thinking": false}` (retrying without it on
+  endpoints that reject the field) and strips any leaked
+  `<think>`/chain-of-thought from the answer before printing; if nothing
+  usable remains it emits an explicit warning instead of dumping raw output.
 - **The workflow posts with `GITHUB_TOKEN`** — the caller workflow must grant
   `pull-requests: write` and `issues: write` (PR conversation comments are
   served by the issues API, so `pull-requests: write` alone 404s there).

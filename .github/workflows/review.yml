@@ -63,6 +63,7 @@ jobs:
           REVIEW_MODEL: ${{ vars.REVIEW_MODEL }}
           REVIEW_BASE_URL: ${{ vars.REVIEW_BASE_URL }}
           REVIEW_FORMAT: ${{ vars.REVIEW_FORMAT }}
+          REVIEW_MAX_DIFF_CHARS: ${{ vars.REVIEW_MAX_DIFF_CHARS }}
         run: >
           bash tooling/scripts/run-review.sh
           "${{ github.event.pull_request.number }}"

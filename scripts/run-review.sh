@@ -48,25 +48,98 @@ while IFS= read -r label; do
 done < "$work/labels.txt"
 echo "    profiles: $profiles" >&2
 
+# --- hygiene (captured so the comment can show a one-line summary) ------------
+python3 "$TOOL_DIR/scripts/hygiene.py" --body "$work/body.md" \
+  > "$work/hygiene.txt" 2>&1 || true
+hyg_line=$(grep -m1 -o 'hygiene: [0-9]*/[0-9]* checks passed' "$work/hygiene.txt" || true)
+hyg_summary="${hyg_line#hygiene: }"
+hyg_passed="${hyg_summary%%/*}"
+hyg_total="${hyg_summary#*/}"; hyg_total="${hyg_total%% *}"
+
+# count_items FILE -> "findings questions" (numbered items / question bullets)
+count_items() {
+  python3 - "$1" <<'PY'
+import re, sys
+t = open(sys.argv[1]).read()
+def sect(header):
+    m = re.search(r"^\*\*" + header + r"\*\*[^\n]*\n(.*?)(?=^\*\*|\Z)", t, re.M | re.S)
+    return m.group(1) if m else ""
+f = len(re.findall(r"^\d+\.", sect("(?:Security )?[Ff]indings"), re.M))
+q = len(re.findall(r"^\s*(?:[-*]|\d+\.)\s+\S", sect("Questions"), re.M))
+print(f, q)
+PY
+}
+
+# --- run review profiles --------------------------------------------------------
+total_findings=0
+total_questions=0
+failed_profiles=0
+for p in $profiles; do
+  out="$work/review-$p.txt"
+  if python3 "$TOOL_DIR/scripts/review.py" --diff "$work/diff.patch" \
+      --prompt-file "$TOOL_DIR/prompts/$p.md" > "$out" 2> "$work/review-$p.err"; then
+    read -r f q <<< "$(count_items "$out")"
+    total_findings=$((total_findings + f))
+    total_questions=$((total_questions + q))
+    label=""
+    [ "$f" -gt 0 ] && label="⚠️ $f findings"
+    [ "$q" -gt 0 ] && label="${label:+$label · }❓ $q questions"
+    [ -z "$label" ] && label="✅ no findings"
+  else
+    failed_profiles=$((failed_profiles + 1))
+    label="❌ failed"
+  fi
+  printf '%s\n' "$label" > "$work/label-$p"
+done
+
+# --- top-level verdict -----------------------------------------------------------
+verdict=""
+if [ -n "$hyg_passed" ]; then
+  if [ "$hyg_passed" -eq "$hyg_total" ]; then verdict="✅ hygiene $hyg_passed/$hyg_total"
+  else verdict="⚠️ hygiene $hyg_passed/$hyg_total"; fi
+fi
+if [ "$total_findings" -gt 0 ]; then
+  verdict="${verdict:+$verdict · }⚠️ $total_findings findings"
+fi
+if [ "$total_questions" -gt 0 ]; then
+  verdict="${verdict:+$verdict · }❓ $total_questions questions"
+fi
+if [ "$failed_profiles" -gt 0 ]; then
+  # NB: pluralize via a plain variable — `$( [ x ] && echo s )` would make the
+  # assignment exit non-zero and kill the script under `set -e`.
+  if [ "$failed_profiles" -ne 1 ]; then pl="s"; else pl=""; fi
+  verdict="${verdict:+$verdict · }❌ $failed_profiles profile${pl} failed"
+fi
+if [ "$total_findings" -eq 0 ] && [ "$total_questions" -eq 0 ] && [ "$failed_profiles" -eq 0 ]; then
+  verdict="${verdict:+$verdict · }✅ no findings"
+fi
+
 # --- compose the comment ------------------------------------------------------
 {
   echo "$MARKER"
   echo "## 🤖 Automated PR review"
   echo
-  echo "### 🧼 PR hygiene"
+  echo "**Verdict:** ${verdict:-n/a}"
+  echo
+  echo "<details>"
+  echo "<summary>🧼 PR hygiene${hyg_summary:+ — $hyg_summary}</summary>"
+  echo
   echo '```text'
-  python3 "$TOOL_DIR/scripts/hygiene.py" --body "$work/body.md" 2>&1 || true
+  cat "$work/hygiene.txt"
   echo '```'
   echo
+  echo "</details>"
   for p in $profiles; do
-    echo "### Review profile: \`$p\`"
     echo
-    if ! python3 "$TOOL_DIR/scripts/review.py" --diff "$work/diff.patch" \
-        --prompt-file "$TOOL_DIR/prompts/$p.md" 2>&1; then
-      echo "_⚠️ profile \`$p\` failed — endpoint/model problem, see logs_"
+    echo "### 🔍 \`$p\` — $(cat "$work/label-$p")"
+    echo
+    if [ -s "$work/review-$p.txt" ]; then
+      cat "$work/review-$p.txt"
+    else
+      echo "_⚠️ profile \`$p\` failed — endpoint/model problem, see runner logs_"
     fi
-    echo
   done
+  echo
   echo "---"
   echo "_Automated assist (warn-only, not a substitute for human review)." \
        "Model: \`${REVIEW_MODEL:-ornith:9b}\` · format: \`${REVIEW_FORMAT:-openai}\`._"
