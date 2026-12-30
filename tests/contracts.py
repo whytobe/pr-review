@@ -10,12 +10,19 @@ from urllib.request import urlopen
 import yaml
 from anthropic.types import Message
 from openai.types.chat import ChatCompletion
+from openai.types.responses import Response
+from openai.types.responses.response_create_params import (
+    ResponseCreateParamsNonStreaming,
+)
 from openapi_schema_validator import OAS30Validator
+from pydantic import TypeAdapter
 
 from pilot.access import from_event
+from pilot.providers import Provider
 from pilot.worker import run
 
 from .support import CLEAN, HEAD, PilotCase, completion, event
+from .test_profiles import SOL, response
 
 API = "github/rest-api-description/969698b2f8d0d511d3ed208a3868d0772d4f5df6"
 EXAMPLES = (
@@ -40,6 +47,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertRegex(checkout["uses"], r"^actions/checkout@[a-f0-9]{40}$")
         self.assertEqual(checkout["with"], {"persist-credentials": "false"})
         self.assertEqual(claim["run"], "python3 -m pilot.claim")
+        self.assertEqual(claim["env"]["REVIEW_ACCESS_FILE"], "review-access.json")
         self.assertRegex(token["uses"], r"^actions/create-github-app-token@[a-f0-9]{40}$")
         self.assertEqual(token["with"]["repositories"], "${{ steps.request.outputs.repo }}")
         self.assertEqual(token["with"]["owner"], "${{ steps.request.outputs.owner }}")
@@ -49,7 +57,13 @@ class WorkflowTests(unittest.TestCase):
         )
         self.assertEqual(worker["run"], "python3 -m pilot.worker")
         self.assertEqual(
-            {key for key, value in worker["env"].items() if "secrets." in value}, {"REVIEW_API_KEY"}
+            {key for key, value in worker["env"].items() if "secrets" in value}, {"REVIEW_API_KEY"}
+        )
+        self.assertEqual(worker["env"]["REVIEW_PROFILE"], "${{ vars.REVIEW_PROFILE }}")
+        self.assertEqual(
+            worker["env"]["REVIEW_API_KEY"],
+            "${{ secrets[startsWith(vars.REVIEW_PROFILE, 'go/') && 'OPENCODE_GO_API_KEY' || "
+            "startsWith(vars.REVIEW_PROFILE, 'openai/') && 'OPENAI_API_KEY' || 'REVIEW_API_KEY'] }}",
         )
 
 
@@ -184,6 +198,13 @@ class ContractTests(PilotCase):
             run(self.ticket, {**self.env, "REVIEW_FORMAT": fmt})
             self.assertIn("No findings", self.review)
         self.assertEqual(len(self.prompts), 2)
+
+    def test_responses_sdk_request_and_response(self):
+        provider = Provider.select({"REVIEW_PROFILE": SOL})
+        *_, body = provider.request("fake", "system", "{}", "session")
+        TypeAdapter(ResponseCreateParamsNonStreaming).validate_python(body)
+        validated = Response.model_validate(response(CLEAN)).model_dump(mode="json")
+        self.assertEqual(json.loads(provider.text(validated)), CLEAN)
 
 
 if __name__ == "__main__":

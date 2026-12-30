@@ -123,6 +123,7 @@ class PilotCase(unittest.TestCase):
         }
         self.relay = Relay(self.config)
         self.env = {
+            "REVIEW_ACCESS_FILE": str(self.access),
             "REVIEW_FORMAT": "openai",
             "REVIEW_BASE_URL": PROVIDER,
             "REVIEW_API_KEY": "model-only",

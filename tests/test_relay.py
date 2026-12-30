@@ -17,6 +17,24 @@ from .support import HEAD, PilotCase, event
 
 
 class RelayTests(PilotCase):
+    def test_claim_checks_independent_enrollment_before_exposing_app_inputs(self):
+        self.assertEqual(self.deliver(event()), 202)
+        revoked = self.root / "controller.json"
+        revoked.write_text("{}")
+        self.env["REVIEW_ACCESS_FILE"] = str(revoked)
+        with self.assertRaisesRegex(ReviewError, "controller enrollment"):
+            self.claim_job()
+        self.assertFalse((self.root / "outputs").exists())
+        self.assertFalse((self.root / "review-ticket.json").exists())
+
+    def test_short_lived_dispatch_adapter_needs_no_static_token(self):
+        config = dict(self.config)
+        del config["DISPATCH_TOKEN"]
+        controller = self.relay.controller
+        self.relay = Relay(config, controller=controller)
+        self.assertIs(self.relay.controller, controller)
+        self.assertEqual(self.deliver(event()), 202)
+
     def test_github_published_hmac_vector(self):
         # https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries
         signature = "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17"

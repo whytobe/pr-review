@@ -6,7 +6,7 @@ import re
 import sys
 from pathlib import Path
 
-from .access import Ticket
+from .access import Ticket, allowed
 from .transport import ReviewError, endpoint, send
 
 
@@ -24,6 +24,8 @@ def claim(env):
     ticket = Ticket(**data)
     if env["PILOT_GROUP"] != ticket.group:
         raise ReviewError("Wrong concurrency group")
+    if not allowed(ticket, env["REVIEW_ACCESS_FILE"]):
+        raise ReviewError("Request outside controller enrollment")
     owner, name = ticket.repository.split("/")
     path = Path(env["RUNNER_TEMP"]) / "review-ticket.json"
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:

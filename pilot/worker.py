@@ -43,9 +43,8 @@ def fingerprint(pr, env):
     values = [
         snapshot(pr),
         env["GITHUB_SHA"],
-        env["REVIEW_FORMAT"],
-        env["REVIEW_MODEL"],
-        env["REVIEW_BASE_URL"],
+        env.get("REVIEW_PROFILE")
+        or [env["REVIEW_FORMAT"], env["REVIEW_MODEL"], env["REVIEW_BASE_URL"]],
         TEMPLATE.read_text(encoding="utf-8"),
     ]
     return hashlib.sha256(json.dumps(values).encode()).hexdigest()
