@@ -78,8 +78,15 @@ def unique_fields(pairs):
 
 
 def predict(data, provider, key, session, usage):
+    # A context request has nonzero output. Never give it a second full allowance
+    # when the provider omits usage or supplies an invalid count.
+    used_output = 0 if not usage.calls else (usage.outputs or None)
     url, headers, body = provider.request(
-        key, TEMPLATE.read_text(encoding="utf-8"), json.dumps(data, ensure_ascii=False), session
+        key,
+        TEMPLATE.read_text(encoding="utf-8"),
+        json.dumps(data, ensure_ascii=False),
+        session,
+        used_output=used_output,
     )
     usage.calls += 1
     response = send("POST", url, headers, body, timeout=120, limit=512_000)

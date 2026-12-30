@@ -63,11 +63,13 @@ class Profiles(PilotCase):
 
     def test_go_session_per_review_and_profile_cache(self):
         usage = Usage()
+        read = completion({"read": ["rules.md"]})
+        read["usage"] = {"prompt_tokens": 140, "completion_tokens": 1414}
         final = completion(dict(CLEAN, findings=[FINDING]))
         final["usage"] = {"prompt_tokens": 320, "completion_tokens": 150}
         with patch(
             "pilot.model.send",
-            side_effect=[completion({"read": ["rules.md"]}), final, completion(CLEAN)],
+            side_effect=[read, final, completion(CLEAN)],
         ) as send:
             self.review_profile(FLASH, usage)
             self.assertIn("Changes recommended", self.review)
@@ -75,12 +77,13 @@ class Profiles(PilotCase):
             self.review_profile("go/muse-ember-1.1")
             self.assertIn("No findings", self.review)
         self.assertEqual(
-            (usage.calls, usage.reported, usage.inputs, usage.outputs), (2, 1, 320, 150)
+            (usage.calls, usage.reported, usage.inputs, usage.outputs), (2, 2, 460, 1564)
         )
         sessions = []
-        for call, model in zip(
+        for call, model, limit in zip(
             send.call_args_list,
             ["deepseek-v4.1-flash", "deepseek-v4.1-flash", "muse-ember-1.1"],
+            [8192, 6778, 4096],
             strict=True,
         ):
             method, url, headers, body = call.args
@@ -90,7 +93,7 @@ class Profiles(PilotCase):
             sessions.append(UUID(headers["x-opencode-session"]))
             self.assertEqual(body["model"], model)
             self.assertIn("follow_up", body["messages"][1]["content"].splitlines()[0])
-            self.assertEqual(body["max_tokens"], 4096)
+            self.assertEqual(body["max_tokens"], limit)
             if model == "deepseek-v4.1-flash":
                 self.assertEqual(body["reasoning_effort"], "low")
             else:
@@ -101,6 +104,17 @@ class Profiles(PilotCase):
         self.assertNotEqual(sessions[0], sessions[2])
         self.assertEqual([UUID(c.args[2]) for c in self.guard.call_args_list], sessions)
 
+    def test_flash_never_spends_an_unknown_or_exhausted_remainder(self):
+        for count in (None, False, "42", 0, -1, 8192, 9000):
+            read = completion({"read": ["rules.md"]})
+            if count is not None:
+                read["usage"] = {"prompt_tokens": 100, "completion_tokens": count}
+            with self.subTest(count=count), patch("pilot.model.send", return_value=read) as send:
+                with self.assertRaisesRegex(ReviewError, "output budget"):
+                    self.review_profile(FLASH)
+                send.assert_called_once()
+                self.assertIn("Review incomplete", self.review)
+
     def test_flash_only_tuning_and_truncation(self):
         for provider in (
             Provider.select({"REVIEW_PROFILE": "go/deepseek-v4.1-flash-preview"}),
@@ -108,6 +122,7 @@ class Profiles(PilotCase):
         ):
             body = provider.request("sample", "policy", "{}", "test")[2]
             self.assertNotIn("reasoning_effort", body)
+            self.assertEqual(body["max_tokens"], 4096)
         truncated = completion(CLEAN, reason="length")
         with patch("pilot.model.send", return_value=truncated) as send:
             with self.assertRaisesRegex(ReviewError, "output token limit"):

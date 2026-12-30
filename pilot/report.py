@@ -64,6 +64,9 @@ def finding(item, context):
 def report(result, context):
     if set(result) != {"findings", "questions", "checked", "follow_up"}:
         raise ReviewError("Invalid review fields")
+    checked = plain(result["checked"])
+    if sum(char.isalnum() for char in result["checked"]) < 2:
+        raise ReviewError("Review lacks a meaningful coverage description")
     items, questions = result["findings"], result["questions"]
     if (
         not isinstance(items, list)
@@ -80,7 +83,7 @@ def report(result, context):
         )
         entries = [entry for _, entry in ordered]
         verdict = "Changes recommended" if ordered[0][0]["severity"] == "blocker" else "Findings"
-    parts = [f"### {verdict}", f"Checked · {plain(result['checked'])}", *entries]
+    parts = [f"### {verdict}", f"Checked · {checked}", *entries]
     if questions:
         parts.append("**Questions**\n" + "\n".join(f"- {plain(q)}" for q in questions))
     if result["follow_up"] != "":

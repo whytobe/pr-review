@@ -51,6 +51,8 @@ class BoundsTests(PilotCase):
 
     def test_unsafe_or_incomplete_model_fields_are_rejected(self):
         for invalid in [
+            {"checked": "."},
+            {"checked": "x"},
             {"questions": [1]},
             {"questions": ["a"] * 4},
             {"findings": [FINDING] * 6},
