@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .context import RULES
+from .go import confirm_go
 from .providers import Provider
 from .transport import ReviewError, send
 
@@ -18,11 +19,30 @@ class Usage:
     reported: int = 0
     inputs: int = 0
     outputs: int = 0
+    billed: int = 0
+    balance_usd: float = 0
+    metered: int = 0
+    allowance_usd: float = 0
 
     def record(self, response, fmt):
         usage = response.get("usage") if isinstance(response, dict) else None
         if not isinstance(usage, dict):
             return
+        if fmt == "go":
+            extra = usage.get("opencode")
+            extra = extra if isinstance(extra, dict) else {}
+            amount = usage.get("cost")
+            if (
+                type(amount) in (float, int)
+                and 0 <= amount < 1_000_000
+                and extra.get("estimated") is not True
+            ):
+                self.billed += 1
+                self.balance_usd += amount
+            allowance = extra.get("allowance")
+            if type(allowance) in (float, int) and 0 <= allowance < 1_000_000:
+                self.metered += 1
+                self.allowance_usd += allowance
         keys = (
             ("prompt_tokens", "completion_tokens")
             if fmt in ("openai", "go")
@@ -40,9 +60,14 @@ class Usage:
             if self.reported
             else "no token data"
         )
-        return (
+        result = (
             f"AI requests attempted · {self.calls}. Usage reported for {self.reported} · {counts}."
         )
+        if self.billed:
+            result += f" Go balance cost for {self.billed} · USD {self.balance_usd:.8f}."
+        if self.metered:
+            result += f" Go allowance for {self.metered} · USD {self.allowance_usd:.8f}."
+        return result
 
 
 def unique_fields(pairs):
@@ -81,11 +106,17 @@ def analyze(context, pr, previous, config, check_access, usage):
         "previous_report": previous[:5000],
         "available_files": sorted((set(context.blobs) | set(context.declared)) - {RULES}),
     }
-    check_access()
-    result = predict(data, provider, config["REVIEW_API_KEY"], session, usage)
+
+    def request_review():
+        key = config["REVIEW_API_KEY"]
+        if provider.dialect == "go":
+            confirm_go(provider.model, key, session)
+        check_access()
+        return predict(data, provider, key, session, usage)
+
+    result = request_review()
     if set(result) == {"read"}:
         data["files"] = context.read(result["read"])
         data["available_files"] = []
-        check_access()
-        result = predict(data, provider, config["REVIEW_API_KEY"], session, usage)
+        result = request_review()
     return result

@@ -5,9 +5,10 @@ from dataclasses import dataclass
 
 from scripts.review import build_request, extract_text
 
+from .go import AGENT, ROOT
 from .transport import ReviewError, endpoint
 
-GO = "https://opencode.ai/inference/go/openai/v1"
+GO = ROOT + "/openai/v1"
 OPENAI = "https://api.openai.com/v1"
 MODEL = r"([a-zA-Z0-9][a-zA-Z0-9._-]{0,127})"
 REQUEST = (
@@ -67,7 +68,7 @@ class Provider:
         if go:
             headers.update(
                 {
-                    "User-Agent": "whytobe-pr-review/1.0 (GitHub pull request review)",
+                    "User-Agent": AGENT,
                     "x-opencode-session": session,
                 }
             )

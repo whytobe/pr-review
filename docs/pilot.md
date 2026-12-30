@@ -75,6 +75,21 @@ An available model ID alone does not establish usable quota. Check the
 provider's spending and overage controls separately. The client never
 switches providers or retries a failed call.
 
+Before each Go inference the controller reads the public
+[model list](https://opencode.ai/docs/console/api/models) and the authenticated
+[usage meters](https://opencode.ai/docs/console/go/). These two GET requests
+carry no repository data. The listing must confirm that the model excludes
+training. DeepSeek profiles also require a positive zero-retention flag.
+Model policies vary, so recheck retention and geography before any change.
+Missing policy metadata or a non-OK five-hour, weekly or monthly meter stops
+the review. These reads cannot reserve quota against concurrent usage.
+Disable **Use balance** in Go to prevent paid overages.
+
+For Go, the private log separates the reported
+[balance charge and plan allowance](https://opencode.ai/docs/console/api/inference)
+in USD. Each total has its own count of reporting calls. A zero balance charge
+can still consume subscription allowance. Missing data has no assumed price.
+
 For an existing custom service, leave the profile empty and configure
 `REVIEW_FORMAT` (`openai` Chat Completions or `anthropic` Messages),
 `REVIEW_BASE_URL` (HTTPS including version path), `REVIEW_MODEL` and the

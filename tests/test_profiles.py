@@ -47,6 +47,10 @@ def response(answer):
 
 
 class Profiles(PilotCase):
+    def setUp(self):
+        super().setUp()
+        self.guard = self.enterContext(patch("pilot.model.confirm_go"))
+
     def review_profile(self, name, usage=None, **overrides):
         # A stale custom endpoint must never intercept a profile's credential.
         env = {
@@ -91,6 +95,18 @@ class Profiles(PilotCase):
             self.assertNotIn("model-only", json.dumps(body))
         self.assertEqual(sessions[0], sessions[1])
         self.assertNotEqual(sessions[0], sessions[2])
+        self.assertEqual([UUID(c.args[2]) for c in self.guard.call_args_list], sessions)
+
+    def test_enforcement_before_model_and_before_extra_context(self):
+        self.guard.side_effect = [ReviewError("Denied"), None, ReviewError("Denied")]
+        with patch("pilot.model.send", return_value=completion({"read": ["rules.md"]})) as send:
+            with self.assertRaisesRegex(ReviewError, "Denied"):
+                self.review_profile(FLASH)
+            send.assert_not_called()
+            with self.assertRaisesRegex(ReviewError, "Denied"):
+                self.review_profile(FLASH)
+            self.assertEqual(send.call_count, 1)
+            self.assertIn("Review incomplete", self.review)
 
     def test_responses_api_keeps_effort_separate_and_does_not_store_input(self):
         usage = Usage()
@@ -100,6 +116,7 @@ class Profiles(PilotCase):
             self.assertIn("Already reviewed", self.review_profile(SOL))
             self.review_profile("openai/gpt-6.2-sol/medium")
         self.assertEqual((usage.calls, usage.inputs, usage.outputs), (1, 126, 38))
+        self.guard.assert_not_called()
         for call, effort in zip(send.call_args_list, ["high", "medium"], strict=True):
             method, url, headers, body = call.args
             self.assertEqual((method, url), ("POST", OPENAI + "/responses"))
