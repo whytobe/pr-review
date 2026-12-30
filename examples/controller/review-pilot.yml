@@ -1,0 +1,63 @@
+# Install ONLY in the private controller repository, alongside the pinned pilot sources.
+name: On-demand AI review
+
+on:
+  workflow_dispatch:
+    inputs:
+      job:
+        description: Single-use request ID
+        required: true
+        type: string
+      group:
+        description: Repository ID and PR number
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: review-pilot-${{ inputs.group }}
+  cancel-in-progress: false
+
+jobs:
+  review:
+    if: github.ref == 'refs/heads/main' && github.event.repository.private == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    environment: review-pilot
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Claim enrolled review
+        id: request
+        env:
+          PILOT_JOB: ${{ inputs.job }}
+          PILOT_GROUP: ${{ inputs.group }}
+          PILOT_RELAY_URL: ${{ vars.PILOT_RELAY_URL }}
+          CLAIM_SECRET: ${{ secrets.CLAIM_SECRET }}
+        run: python3 -m pilot.claim
+
+      - name: Scope the App token to one repository
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.REVIEW_APP_CLIENT_ID }}
+          private-key: ${{ secrets.REVIEW_APP_PRIVATE_KEY }}
+          owner: ${{ steps.request.outputs.owner }}
+          repositories: ${{ steps.request.outputs.repo }}
+          permission-contents: read
+          permission-pull-requests: write
+
+      - name: Review and update the App comment
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          APP_INSTALLATION: ${{ steps.app.outputs.installation-id }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          REVIEW_FORMAT: ${{ vars.REVIEW_FORMAT }}
+          REVIEW_BASE_URL: ${{ vars.REVIEW_BASE_URL }}
+          REVIEW_MODEL: ${{ vars.REVIEW_MODEL }}
+          REVIEW_API_KEY: ${{ secrets.REVIEW_API_KEY }}
+        run: python3 -m pilot.worker
