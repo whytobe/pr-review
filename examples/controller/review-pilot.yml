@@ -37,6 +37,7 @@ jobs:
           PILOT_JOB: ${{ inputs.job }}
           PILOT_GROUP: ${{ inputs.group }}
           PILOT_RELAY_URL: ${{ vars.PILOT_RELAY_URL }}
+          REVIEW_ACCESS_FILE: review-access.json
           CLAIM_SECRET: ${{ secrets.CLAIM_SECRET }}
         run: python3 -m pilot.claim
 
@@ -56,8 +57,10 @@ jobs:
           APP_TOKEN: ${{ steps.app.outputs.token }}
           APP_INSTALLATION: ${{ steps.app.outputs.installation-id }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          REVIEW_PROFILE: ${{ vars.REVIEW_PROFILE }}
           REVIEW_FORMAT: ${{ vars.REVIEW_FORMAT }}
           REVIEW_BASE_URL: ${{ vars.REVIEW_BASE_URL }}
           REVIEW_MODEL: ${{ vars.REVIEW_MODEL }}
-          REVIEW_API_KEY: ${{ secrets.REVIEW_API_KEY }}
+          # Select the secret name first. An empty key must never select another provider.
+          REVIEW_API_KEY: ${{ secrets[startsWith(vars.REVIEW_PROFILE, 'go/') && 'OPENCODE_GO_API_KEY' || startsWith(vars.REVIEW_PROFILE, 'openai/') && 'OPENAI_API_KEY' || 'REVIEW_API_KEY'] }}
         run: python3 -m pilot.worker

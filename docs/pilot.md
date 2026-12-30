@@ -45,6 +45,7 @@ controller='/absolute/path/to/empty/controller-checkout'
 git archive "$revision" pilot scripts/review.py prompts/pilot.md | tar -x -C "$controller"
 mkdir -p "$controller/.github/workflows"
 git show "${revision}:examples/controller/review-pilot.yml" > "$controller/.github/workflows/review-pilot.yml"
+printf '{}\n' > "$controller/review-access.json"
 ```
 
 Commit through normal review to `main`. Restrict the `review-pilot` environment
@@ -53,8 +54,31 @@ to that branch. Configure these environment-scoped values.
 | Kind | Names and values |
 | --- | --- |
 | Variables | `PILOT_RELAY_URL` (HTTPS prefix before `/claim`), `REVIEW_APP_CLIENT_ID` |
-| Shared service variables | `REVIEW_FORMAT` (`openai` Chat Completions or `anthropic` Messages), `REVIEW_BASE_URL` (HTTPS including version path), `REVIEW_MODEL` (JSON-capable) |
-| Secrets | `REVIEW_APP_PRIVATE_KEY`, `REVIEW_API_KEY`, `CLAIM_SECRET` |
+| Shared service variable | `REVIEW_PROFILE`, chosen by the operator for all enrolled repositories |
+| Secrets | `REVIEW_APP_PRIVATE_KEY`, `CLAIM_SECRET` and the key for each approved profile |
+
+Set the profile in the controller's **review-pilot** environment. Changing it
+selects one model, API and secret name together. Existing runs keep their
+configuration. Request a new review to use the latest settings.
+
+| Profile example | Environment secret | Protocol |
+| --- | --- | --- |
+| `go/deepseek-v4.1-flash` | `OPENCODE_GO_API_KEY` | [OpenCode Go](https://opencode.ai/docs/console/go/) Chat Completions |
+| `go/muse-ember-1.1` | `OPENCODE_GO_API_KEY` | OpenCode Go Chat Completions |
+| `openai/gpt-6.2-sol/high` | `OPENAI_API_KEY` | [OpenAI Responses](https://developers.openai.com/api/docs/guides/reasoning) with high reasoning effort and `store: false` |
+
+Use the provider's exact model ID. The Go client sends its own user agent
+and a fresh session ID per review, shared by both calls. For OpenAI the last
+segment sets reasoning effort separately. Verify account credits and support
+for the chosen effort with synthetic data before routing private changes.
+An available model ID alone does not establish usable quota. Check the
+provider's spending and overage controls separately. The client never
+switches providers or retries a failed call.
+
+For an existing custom service, leave the profile empty and configure
+`REVIEW_FORMAT` (`openai` Chat Completions or `anthropic` Messages),
+`REVIEW_BASE_URL` (HTTPS including version path), `REVIEW_MODEL` and the
+separate `REVIEW_API_KEY` secret. Named profiles ignore those endpoint settings.
 
 The [workflow](../examples/controller/review-pilot.yml) runs for up to 12 minutes
 on a fresh GitHub-hosted Linux runner. It checks out only the controller, claims
@@ -84,7 +108,11 @@ python3 -m venv .venv
 ```
 
 Use [this enrollment shape](../examples/access.json). Pin repository ID, exact
-name, installation and requester IDs. Replace the file atomically. Re-enroll
+name, installation and requester IDs. Commit the same policy as
+`review-access.json` in the private controller before enabling it at the relay.
+The controller independently checks the claimed ticket against its own copy
+before issuing an App token. An upgrade from a relay-only policy must add this
+file to the controller. Replace the relay file atomically. Re-enroll
 after rename, transfer or reinstall. Create the label if needed. Retire any
 legacy automatic caller separately.
 
@@ -115,7 +143,7 @@ legacy automatic caller separately.
   means dispatched, 204 ignored or duplicate, 401 invalid authentication.
   Redeliver a 502 dispatch failure. For a 410 claim (expired, disabled or used),
   resolve enrollment or queue delays and request a fresh review.
-- To disable, remove enrollment and cancel already claimed jobs. For emergency
+- To disable, remove enrollment at the relay and controller and cancel already claimed jobs. For emergency
   shutdown suspend the installation and revoke credentials.
 
 ## Verification

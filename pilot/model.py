@@ -1,13 +1,13 @@
 """One operator-configured provider. The model can ask for one bounded context round."""
 
 import json
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from scripts.review import build_request, extract_text
-
 from .context import RULES
-from .transport import ReviewError, endpoint, send
+from .providers import Provider
+from .transport import ReviewError, send
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "prompts" / "pilot.md"
 
@@ -25,7 +25,7 @@ class Usage:
             return
         keys = (
             ("prompt_tokens", "completion_tokens")
-            if fmt == "openai"
+            if fmt in ("openai", "go")
             else ("input_tokens", "output_tokens")
         )
         counts = [usage.get(key) for key in keys]
@@ -52,36 +52,15 @@ def unique_fields(pairs):
     return result
 
 
-def predict(data, config, usage):
-    fmt = config["REVIEW_FORMAT"]
-    if (
-        fmt not in {"openai", "anthropic"}
-        or not config["REVIEW_MODEL"]
-        or not config["REVIEW_API_KEY"]
-    ):
-        raise ReviewError("Missing central AI configuration")
-    url, headers, body = build_request(
-        fmt,
-        endpoint(config["REVIEW_BASE_URL"]),
-        config["REVIEW_API_KEY"],
-        config["REVIEW_MODEL"],
-        TEMPLATE.read_text(encoding="utf-8"),
-        json.dumps(data, ensure_ascii=False),
-        4096,
+def predict(data, provider, key, session, usage):
+    url, headers, body = provider.request(
+        key, TEMPLATE.read_text(encoding="utf-8"), json.dumps(data, ensure_ascii=False), session
     )
-    # Standard provider dialect only. A validation error must not trigger a second paid call.
-    body.pop("chat_template_kwargs", None)
     usage.calls += 1
     response = send("POST", url, headers, body, timeout=120, limit=512_000)
-    usage.record(response, fmt)
+    usage.record(response, provider.dialect)
     try:
-        if fmt == "openai":
-            complete = response["choices"][0]["finish_reason"] == "stop"
-        else:
-            complete = response["stop_reason"] == "end_turn"
-        if not complete:
-            raise ReviewError("Model response incomplete")
-        result = json.loads(extract_text(fmt, response), object_pairs_hook=unique_fields)
+        result = json.loads(provider.text(response), object_pairs_hook=unique_fields)
     except (TypeError, KeyError, ValueError, AttributeError, IndexError) as exc:
         raise ReviewError("Invalid model response") from exc
     if not isinstance(result, dict):
@@ -90,6 +69,8 @@ def predict(data, config, usage):
 
 
 def analyze(context, pr, previous, config, check_access, usage):
+    provider = Provider.select(config)
+    session = str(uuid.uuid4())
     body = pr["body"] or ""
     data = {
         "title": pr["title"],
@@ -101,10 +82,10 @@ def analyze(context, pr, previous, config, check_access, usage):
         "available_files": sorted((set(context.blobs) | set(context.declared)) - {RULES}),
     }
     check_access()
-    result = predict(data, config, usage)
+    result = predict(data, provider, config["REVIEW_API_KEY"], session, usage)
     if set(result) == {"read"}:
         data["files"] = context.read(result["read"])
         data["available_files"] = []
         check_access()
-        result = predict(data, config, usage)
+        result = predict(data, provider, config["REVIEW_API_KEY"], session, usage)
     return result

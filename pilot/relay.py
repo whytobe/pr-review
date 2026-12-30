@@ -69,7 +69,7 @@ class Inbox:
 
 
 class Relay:
-    def __init__(self, config):
+    def __init__(self, config, *, controller=None):
         self.secret = config["WEBHOOK_SECRET"].encode()
         self.bearer = config["CLAIM_SECRET"].encode()
         target = config["CONTROL_REPOSITORY"]
@@ -81,7 +81,9 @@ class Relay:
             raise ValueError("Configure independent relay secrets and a controller repository")
         self.access = config["REVIEW_ACCESS_FILE"]
         self.inbox = Inbox(config["REVIEW_INBOX"])
-        self.controller = GitHub(config["DISPATCH_TOKEN"], target)
+        self.controller = (
+            controller if controller is not None else GitHub(config["DISPATCH_TOKEN"], target)
+        )
 
     def webhook(self, env, body):
         if not authentic(self.secret, body, env.get("HTTP_X_HUB_SIGNATURE_256", "")):

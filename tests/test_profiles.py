@@ -1,0 +1,160 @@
+"""Exercise the deployed profile, including denial, incomplete output and cache boundaries."""
+
+import json
+from copy import deepcopy
+from unittest.mock import patch
+from uuid import UUID
+
+from pilot.model import Usage
+from pilot.providers import GO, OPENAI, Provider
+from pilot.transport import RequestError, ReviewError
+from pilot.worker import run
+
+from .support import CLEAN, FINDING, PilotCase, completion
+
+FLASH = "go/deepseek-v4.1-flash"
+SOL = "openai/gpt-6.2-sol/high"
+
+
+def response(answer):
+    return {
+        "id": "resp_fixture",
+        "created_at": 1,
+        "object": "response",
+        "status": "completed",
+        "model": "gpt-6.2-sol",
+        "parallel_tool_calls": False,
+        "tool_choice": "auto",
+        "tools": [],
+        "output": [
+            {"id": "rs_fixture", "type": "reasoning", "summary": []},
+            {
+                "id": "msg_fixture",
+                "type": "message",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "output_text", "annotations": [], "text": json.dumps(answer)}],
+            },
+        ],
+        "usage": {
+            "input_tokens": 126,
+            "output_tokens": 38,
+            "total_tokens": 164,
+            "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+            "output_tokens_details": {"reasoning_tokens": 9},
+        },
+    }
+
+
+class Profiles(PilotCase):
+    def review_profile(self, name, usage=None, **overrides):
+        # A stale custom endpoint must never intercept a profile's credential.
+        env = {
+            **self.env,
+            "REVIEW_PROFILE": name,
+            "REVIEW_BASE_URL": "https://unrelated.invalid",
+            **overrides,
+        }
+        return run(self.ticket, env, usage)
+
+    def test_go_session_per_review_and_profile_cache(self):
+        usage = Usage()
+        final = completion(dict(CLEAN, findings=[FINDING]))
+        final["usage"] = {"prompt_tokens": 320, "completion_tokens": 150}
+        with patch(
+            "pilot.model.send",
+            side_effect=[completion({"read": ["rules.md"]}), final, completion(CLEAN)],
+        ) as send:
+            self.review_profile(FLASH, usage)
+            self.assertIn("Changes recommended", self.review)
+            self.assertIn("Already reviewed", self.review_profile(FLASH))
+            self.review_profile("go/muse-ember-1.1")
+            self.assertIn("No findings", self.review)
+        self.assertEqual(
+            (usage.calls, usage.reported, usage.inputs, usage.outputs), (2, 1, 320, 150)
+        )
+        sessions = []
+        for call, model in zip(
+            send.call_args_list,
+            ["deepseek-v4.1-flash", "deepseek-v4.1-flash", "muse-ember-1.1"],
+            strict=True,
+        ):
+            method, url, headers, body = call.args
+            self.assertEqual((method, url), ("POST", GO + "/chat/completions"))
+            self.assertEqual(headers["Authorization"], "Bearer model-only")
+            self.assertIn("whytobe-pr-review", headers["User-Agent"])
+            sessions.append(UUID(headers["x-opencode-session"]))
+            self.assertEqual(body["model"], model)
+            self.assertIn("follow_up", body["messages"][1]["content"].splitlines()[0])
+            self.assertEqual(body["max_tokens"], 4096)
+            self.assertNotIn("chat_template_kwargs", body)
+            self.assertNotIn("model-only", json.dumps(body))
+        self.assertEqual(sessions[0], sessions[1])
+        self.assertNotEqual(sessions[0], sessions[2])
+
+    def test_responses_api_keeps_effort_separate_and_does_not_store_input(self):
+        usage = Usage()
+        with patch("pilot.model.send", return_value=response(CLEAN)) as send:
+            self.review_profile(SOL, usage)
+            self.assertIn("No findings", self.review)
+            self.assertIn("Already reviewed", self.review_profile(SOL))
+            self.review_profile("openai/gpt-6.2-sol/medium")
+        self.assertEqual((usage.calls, usage.inputs, usage.outputs), (1, 126, 38))
+        for call, effort in zip(send.call_args_list, ["high", "medium"], strict=True):
+            method, url, headers, body = call.args
+            self.assertEqual((method, url), ("POST", OPENAI + "/responses"))
+            self.assertEqual(headers, {"Authorization": "Bearer model-only"})
+            self.assertEqual(body["model"], "gpt-6.2-sol")
+            self.assertEqual(body["reasoning"], {"effort": effort})
+            self.assertIs(body["store"], False)
+            self.assertEqual(body["text"]["format"]["type"], "json_object")
+            self.assertIn("JSON", body["input"].splitlines()[0])
+            self.assertEqual(body["max_output_tokens"], 4096)
+
+    def test_reject_refusal_incomplete_tool_calls_and_ambiguous_responses(self):
+        provider = Provider.select({"REVIEW_PROFILE": SOL})
+        valid = response(CLEAN)
+        answer = valid["output"][-1]
+        for changes in [
+            {"output": [{"type": "function_call"}, answer]},
+            {"output": [answer, answer]},
+            {"output": [dict(answer, content=[{"type": "refusal"}])]},
+            {"output": [dict(answer, status="incomplete")]},
+            {"status": "incomplete"},
+            {"error": {"code": "refused"}},
+            {"incomplete_details": {"reason": "limit"}},
+        ]:
+            with self.assertRaises(ReviewError):
+                provider.text({**valid, **changes})
+        go = Provider.select({"REVIEW_PROFILE": FLASH})
+        for key in ["refusal", "tool_calls", "function_call"]:
+            result = deepcopy(completion(CLEAN))
+            result["choices"][0]["message"][key] = "unexpected"
+            with self.assertRaises(ReviewError):
+                go.text(result)
+
+    def test_invalid_profile_missing_secret_and_quota_cannot_switch_services(self):
+        with patch("pilot.model.send", side_effect=RequestError(429)) as send:
+            for value in [
+                "openai/gpt-6.2-sol-high",
+                "go/",
+                "go/https://private",
+                "go/m\n",
+                "openai/gpt/none",
+                "Go/model",
+                "other/model",
+            ]:
+                with self.assertRaises(ReviewError):
+                    self.review_profile(value)
+            with self.assertRaises(ReviewError):
+                self.review_profile(FLASH, REVIEW_API_KEY="")
+            send.assert_not_called()
+            for profile in [FLASH, SOL]:
+                with self.assertRaises(RequestError):
+                    self.review_profile(profile)
+                self.assertIn("Review incomplete", self.review)
+                self.assertNotIn("No findings", self.review)
+            self.assertEqual(
+                [call.args[1] for call in send.call_args_list],
+                [GO + "/chat/completions", OPENAI + "/responses"],
+            )
