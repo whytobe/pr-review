@@ -88,6 +88,7 @@ def predict(data, provider, key, session, usage):
         session,
         used_output=used_output,
         available_files=data["available_files"],
+        previous_count=len(data["previous_report"].splitlines()),
     )
     usage.calls += 1
     response = send("POST", url, headers, body, timeout=120, limit=512_000)

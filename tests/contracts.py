@@ -25,7 +25,7 @@ from pilot.access import from_event
 from pilot.providers import Provider
 from pilot.worker import run
 
-from .support import CLEAN, FINDING, HEAD, PilotCase, completion, event
+from .support import CLEAN, FINDING, FIXED, HEAD, QUESTION, PilotCase, completion, event
 from .test_profiles import FLASH, SOL, response
 
 API = "github/rest-api-description/969698b2f8d0d511d3ed208a3868d0772d4f5df6"
@@ -225,6 +225,15 @@ class ContractTests(PilotCase):
             validator = Draft202012Validator(schema)
             validator.validate(CLEAN)
             validator.validate(dict(CLEAN, findings=[FINDING]))
+            validator.validate(dict(CLEAN, questions=[QUESTION]))
+            self.assertFalse(validator.is_valid(dict(CLEAN, follow_up=[FIXED])))
+            *_, repeat = provider.request(
+                "fake", "system", "{}", "session", available_files=paths, previous_count=1
+            )
+            recheck = Draft202012Validator(repeat["response_format"]["json_schema"]["schema"])
+            recheck.validate(dict(CLEAN, follow_up=[FIXED]))
+            self.assertFalse(recheck.is_valid(CLEAN))
+            self.assertFalse(recheck.is_valid(dict(CLEAN, follow_up=[dict(FIXED, id=2)])))
             self.assertEqual(validator.is_valid({"read": ["policy.md"]}), bool(paths))
             for bad in [
                 {"read": ["secret.txt"]},
@@ -234,8 +243,13 @@ class ContractTests(PilotCase):
                 dict(CLEAN, findings=[{}]),
                 dict(CLEAN, findings=[dict(FINDING, line=0)]),
                 dict(CLEAN, findings=[FINDING] * 6),
-                dict(CLEAN, checked="x" * 501),
-                dict(CLEAN, questions=["question"] * 4),
+                dict(CLEAN, checked=[dict(CLEAN["checked"][0], evidence="x" * 501)]),
+                dict(CLEAN, questions=[QUESTION] * 4),
+                dict(CLEAN, findings=[dict(FINDING, area="misc")]),
+                dict(CLEAN, risk_basis="unknown"),
+                dict(CLEAN, blast_radius=""),
+                dict(CLEAN, follow_up=[dict(FIXED, status="ignored")]),
+                dict(CLEAN, verdict="pass"),
             ]:
                 self.assertFalse(validator.is_valid(bad))
 

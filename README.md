@@ -8,6 +8,11 @@ the AI service and [shared template](prompts/pilot.md). Each repository can
 add [local guidance](examples/repository/ai-review.md). Existing callers
 continue unchanged.
 
+The [advisory comment](docs/pilot.md#read-the-decision) leads with 🟢 PASS,
+🟡 CAUTION, 🔴 BLOCK or ⚪ INCOMPLETE for the reviewed revision. It separates
+specific defects and open questions from risk and blast radius. Expand the
+area table for the evidence. CI and human approvals stay separate.
+
 ## Reusable workflow
 
 Self-hosted PR review tooling, packaged as a **reusable GitHub Actions

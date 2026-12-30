@@ -9,7 +9,7 @@ from pilot.report import report
 from pilot.transport import NoRedirect, ReviewError, endpoint, send
 from pilot.worker import publish, run
 
-from .support import CLEAN, FINDING, PilotCase, blob, completion
+from .support import CLEAN, FINDING, QUESTION, PilotCase, blob, completion
 
 
 class BoundsTests(PilotCase):
@@ -51,10 +51,10 @@ class BoundsTests(PilotCase):
 
     def test_unsafe_or_incomplete_model_fields_are_rejected(self):
         for invalid in [
-            {"checked": "."},
-            {"checked": "x"},
+            {"checked": [dict(CLEAN["checked"][0], evidence=".")]},
+            {"checked": [dict(CLEAN["checked"][0], evidence="x")]},
             {"questions": [1]},
-            {"questions": ["a"] * 4},
+            {"questions": [QUESTION] * 4},
             {"findings": [FINDING] * 6},
             {"findings": [{}]},
             {"checked": "x\nhidden"},
@@ -67,7 +67,9 @@ class BoundsTests(PilotCase):
         ]:
             with self.subTest(invalid=list(invalid)), self.assertRaises(ReviewError):
                 report({**CLEAN, **invalid}, None)
-        text = report(dict(CLEAN, questions=["@owner [x](link) <img>"]), None)
+        text = report(
+            dict(CLEAN, questions=[dict(QUESTION, question="@owner [x](link) <img>")]), None
+        )
         self.assertIn("Open questions", text)
         for raw in ("No findings", "@owner", "[x]", "<img>"):
             self.assertNotIn(raw, text)
