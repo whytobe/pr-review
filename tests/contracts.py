@@ -207,7 +207,10 @@ class ContractTests(PilotCase):
         *_, body = provider.request("fake", "system", "{}", "session")
         checked = TypeAdapter(CompletionCreateParamsNonStreaming).validate_python(body)
         self.assertEqual(checked["reasoning_effort"], "low")
-        self.assertEqual(checked["max_tokens"], 4096)
+        self.assertEqual(checked["max_tokens"], 8192)
+        *_, remaining = provider.request("fake", "system", "{}", "session", used_output=1414)
+        budgeted = TypeAdapter(CompletionCreateParamsNonStreaming).validate_python(remaining)
+        self.assertEqual(budgeted["max_tokens"], 6778)
         validated = ChatCompletion.model_validate(completion(CLEAN)).model_dump(mode="json")
         self.assertEqual(json.loads(provider.text(validated)), CLEAN)
 

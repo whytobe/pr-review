@@ -71,11 +71,13 @@ Use the provider's exact model ID. The Go client sends its own user agent
 and a fresh session ID per review, shared by both calls. For Go's
 `deepseek-v4.1-flash`, the client requests
 [low reasoning effort](https://api-docs.deepseek.com/guides/thinking_mode/)
-within the existing 4,096-token response budget. Reasoning and the review
-share that limit. Even valid-looking JSON with a length stop is incomplete
-and never becomes a successful review. Other Go models keep their defaults.
-For OpenAI the last
-segment sets reasoning effort separately. Verify account credits and support
+and shares 8,192 completion tokens across the entire review, including reasoning.
+One response can use more than 4,096. When Flash asks for context, the client
+subtracts its reported completion tokens before the second generation. Missing,
+invalid or exhausted usage stops the review. For example, 1,414 tokens used
+on the first call leave 6,778. A length stop or a one-character coverage
+description cannot produce a successful review. Other Go models keep their defaults.
+For OpenAI the last segment sets reasoning effort separately. Verify account credits and support
 for the chosen effort with synthetic data before routing private changes.
 An available model ID alone does not establish usable quota. Check the
 provider's spending and overage controls separately. The client never
@@ -154,8 +156,9 @@ legacy automatic caller separately.
 - Model input includes title, up to 8,000 description and 5,000 previous comment
   characters, 12,000 guidance bytes, paths and 96,000 patch characters across
   at most 100 files. One optional second call resends input with up to three
-  advertised files totaling 48,000 bytes. Each call allows 4,096 output tokens
-  and a 120-second HTTP timeout. No retries or fallback. Set provider spending
+  advertised files totaling 48,000 bytes. Go Flash shares 8,192 output tokens
+  across the two calls. Other profiles allow 4,096 per call. Each generation
+  has a 120-second HTTP timeout. No retries or fallback. Set provider spending
   caps. Filters cannot detect every secret or prevent all model mistakes.
 - Missing patches, unsupported binary changes, provider errors and invalid
   findings fail the job. The worker posts **Review incomplete** when still

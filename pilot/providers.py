@@ -10,6 +10,7 @@ from .transport import ReviewError, endpoint
 
 GO = ROOT + "/openai/v1"
 OPENAI = "https://api.openai.com/v1"
+FLASH_REVIEW_TOKENS = 8192
 MODEL = r"([a-zA-Z0-9][a-zA-Z0-9._-]{0,127})"
 REQUEST = (
     "Review this pull request. Return one JSON object. Include all required final fields, "
@@ -35,7 +36,7 @@ class Provider:
             return cls("responses", OPENAI, sol[1], sol[2])
         raise ReviewError("Invalid review profile")
 
-    def request(self, key, system, data, session):
+    def request(self, key, system, data, session, *, used_output=0):
         if not key or not self.model:
             raise ReviewError("Missing central AI configuration")
         if self.dialect == "responses" and self.base == OPENAI and self.effort:
@@ -66,8 +67,11 @@ class Provider:
         )
         body.pop("chat_template_kwargs", None)
         if go:
-            # Flash shares max_tokens between reasoning and the final JSON.
+            # Either turn can need most of the budget for reasoning and final JSON.
             if self.model == "deepseek-v4.1-flash":
+                if type(used_output) is not int or not 0 <= used_output < FLASH_REVIEW_TOKENS:
+                    raise ReviewError("Flash output budget unknown or exhausted")
+                body["max_tokens"] = FLASH_REVIEW_TOKENS - used_output
                 body["reasoning_effort"] = "low"
             headers.update(
                 {
