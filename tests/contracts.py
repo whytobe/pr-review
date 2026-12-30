@@ -9,6 +9,7 @@ from urllib.request import urlopen
 
 import yaml
 from anthropic.types import Message
+from jsonschema import Draft202012Validator
 from openai.types.chat import ChatCompletion
 from openai.types.chat.completion_create_params import (
     CompletionCreateParamsNonStreaming,
@@ -24,7 +25,7 @@ from pilot.access import from_event
 from pilot.providers import Provider
 from pilot.worker import run
 
-from .support import CLEAN, HEAD, PilotCase, completion, event
+from .support import CLEAN, FINDING, HEAD, PilotCase, completion, event
 from .test_profiles import FLASH, SOL, response
 
 API = "github/rest-api-description/969698b2f8d0d511d3ed208a3868d0772d4f5df6"
@@ -213,6 +214,30 @@ class ContractTests(PilotCase):
         self.assertEqual(budgeted["max_tokens"], 6778)
         validated = ChatCompletion.model_validate(completion(CLEAN)).model_dump(mode="json")
         self.assertEqual(json.loads(provider.text(validated)), CLEAN)
+
+    def test_flash_context_is_limited_to_the_current_literal_path_list(self):
+        provider = Provider.select({"REVIEW_PROFILE": FLASH})
+        for paths in ([], ["policy.md", "src/total.py"]):
+            *_, body = provider.request("fake", "system", "{}", "session", available_files=paths)
+            checked = TypeAdapter(CompletionCreateParamsNonStreaming).validate_python(body)
+            schema = checked["response_format"]["json_schema"]["schema"]
+            Draft202012Validator.check_schema(schema)
+            validator = Draft202012Validator(schema)
+            validator.validate(CLEAN)
+            validator.validate(dict(CLEAN, findings=[FINDING]))
+            self.assertEqual(validator.is_valid({"read": ["policy.md"]}), bool(paths))
+            for bad in [
+                {"read": ["secret.txt"]},
+                {"read": []},
+                {"read": ["policy.md"] * 4},
+                dict(CLEAN, read=["policy.md"]),
+                dict(CLEAN, findings=[{}]),
+                dict(CLEAN, findings=[dict(FINDING, line=0)]),
+                dict(CLEAN, findings=[FINDING] * 6),
+                dict(CLEAN, checked="x" * 501),
+                dict(CLEAN, questions=["question"] * 4),
+            ]:
+                self.assertFalse(validator.is_valid(bad))
 
     def test_responses_sdk_request_and_response(self):
         provider = Provider.select({"REVIEW_PROFILE": SOL})

@@ -76,7 +76,11 @@ One response can use more than 4,096. When Flash asks for context, the client
 subtracts its reported completion tokens before the second generation. Missing,
 invalid or exhausted usage stops the review. For example, 1,414 tokens used
 on the first call leave 6,778. A length stop or a one-character coverage
-description cannot produce a successful review. Other Go models keep their defaults.
+description cannot produce a successful review. Flash also requests a JSON
+schema with the advertised paths as the only context choices. Without available
+paths or after the first read, the schema permits only a final report. The worker
+independently verifies every path, blob, changed line and report field even if the
+provider ignores the schema. Other Go models keep their defaults.
 For OpenAI the last segment sets reasoning effort separately. Verify account credits and support
 for the chosen effort with synthetic data before routing private changes.
 An available model ID alone does not establish usable quota. Check the

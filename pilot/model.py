@@ -87,6 +87,7 @@ def predict(data, provider, key, session, usage):
         json.dumps(data, ensure_ascii=False),
         session,
         used_output=used_output,
+        available_files=data["available_files"],
     )
     usage.calls += 1
     response = send("POST", url, headers, body, timeout=120, limit=512_000)

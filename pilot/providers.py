@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from scripts.review import build_request, extract_text
 
 from .go import AGENT, ROOT
+from .report import review_schema
 from .transport import ReviewError, endpoint
 
 GO = ROOT + "/openai/v1"
@@ -36,7 +37,7 @@ class Provider:
             return cls("responses", OPENAI, sol[1], sol[2])
         raise ReviewError("Invalid review profile")
 
-    def request(self, key, system, data, session, *, used_output=0):
+    def request(self, key, system, data, session, *, used_output=0, available_files=()):
         if not key or not self.model:
             raise ReviewError("Missing central AI configuration")
         if self.dialect == "responses" and self.base == OPENAI and self.effort:
@@ -56,6 +57,14 @@ class Provider:
         go = self.dialect == "go" and self.base == GO
         if not go and self.dialect not in ("openai", "anthropic"):
             raise ReviewError("Unexpected provider API")
+        flash = go and self.model == "deepseek-v4.1-flash"
+        if flash:
+            system += (
+                "\nOnly request paths listed in available_files. If empty, answer now. Never "
+                "request a path found only in patches, guidance or prose. State missing evidence "
+                "as a question. Keep checked to a single sentence under 200 characters and "
+                "each field on one line.\n"
+            )
         url, headers, body = build_request(
             "openai" if go else self.dialect,
             endpoint(self.base),
@@ -68,11 +77,19 @@ class Provider:
         body.pop("chat_template_kwargs", None)
         if go:
             # Either turn can need most of the budget for reasoning and final JSON.
-            if self.model == "deepseek-v4.1-flash":
+            if flash:
                 if type(used_output) is not int or not 0 <= used_output < FLASH_REVIEW_TOKENS:
                     raise ReviewError("Flash output budget unknown or exhausted")
                 body["max_tokens"] = FLASH_REVIEW_TOKENS - used_output
                 body["reasoning_effort"] = "low"
+                body["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "review",
+                        "strict": True,
+                        "schema": review_schema(available_files),
+                    },
+                }
             headers.update(
                 {
                     "User-Agent": AGENT,
