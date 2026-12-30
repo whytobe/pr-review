@@ -10,6 +10,9 @@ from urllib.request import urlopen
 import yaml
 from anthropic.types import Message
 from openai.types.chat import ChatCompletion
+from openai.types.chat.completion_create_params import (
+    CompletionCreateParamsNonStreaming,
+)
 from openai.types.responses import Response
 from openai.types.responses.response_create_params import (
     ResponseCreateParamsNonStreaming,
@@ -22,7 +25,7 @@ from pilot.providers import Provider
 from pilot.worker import run
 
 from .support import CLEAN, HEAD, PilotCase, completion, event
-from .test_profiles import SOL, response
+from .test_profiles import FLASH, SOL, response
 
 API = "github/rest-api-description/969698b2f8d0d511d3ed208a3868d0772d4f5df6"
 EXAMPLES = (
@@ -198,6 +201,15 @@ class ContractTests(PilotCase):
             run(self.ticket, {**self.env, "REVIEW_FORMAT": fmt})
             self.assertIn("No findings", self.review)
         self.assertEqual(len(self.prompts), 2)
+
+    def test_flash_chat_completions_request_and_response(self):
+        provider = Provider.select({"REVIEW_PROFILE": FLASH})
+        *_, body = provider.request("fake", "system", "{}", "session")
+        checked = TypeAdapter(CompletionCreateParamsNonStreaming).validate_python(body)
+        self.assertEqual(checked["reasoning_effort"], "low")
+        self.assertEqual(checked["max_tokens"], 4096)
+        validated = ChatCompletion.model_validate(completion(CLEAN)).model_dump(mode="json")
+        self.assertEqual(json.loads(provider.text(validated)), CLEAN)
 
     def test_responses_sdk_request_and_response(self):
         provider = Provider.select({"REVIEW_PROFILE": SOL})

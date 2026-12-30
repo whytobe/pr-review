@@ -66,6 +66,9 @@ class Provider:
         )
         body.pop("chat_template_kwargs", None)
         if go:
+            # Flash shares max_tokens between reasoning and the final JSON.
+            if self.model == "deepseek-v4.1-flash":
+                body["reasoning_effort"] = "low"
             headers.update(
                 {
                     "User-Agent": AGENT,
@@ -99,6 +102,8 @@ class Provider:
                 raise ReviewError("Model response incomplete")
             return extract_text("anthropic", response)
         choices = response["choices"]
+        if len(choices) == 1 and choices[0]["finish_reason"] == "length":
+            raise ReviewError("Model reached the output token limit")
         if len(choices) != 1 or choices[0]["finish_reason"] != "stop":
             raise ReviewError("Model response incomplete")
         message = choices[0]["message"]
