@@ -1,5 +1,6 @@
 """The shared model contract. Only the controller decides the overall and per-area results."""
 
+from .context import MAX_READS
 from .transport import ReviewError
 
 SEVERITIES = ("blocker", "important")
@@ -86,7 +87,7 @@ def review_schema(available_files, previous_count):
     answer = _answer(previous_count)
     if not available_files:
         return answer
-    paths = sequence(choice(available_files), 3)
+    paths = sequence(choice(available_files), MAX_READS)
     return {"type": "object", "anyOf": [answer, closed(read={**paths, "minItems": 1})]}
 
 

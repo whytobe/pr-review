@@ -9,7 +9,7 @@ from pathlib import Path
 from .access import Ticket, verify_request
 from .context import Context
 from .model import TEMPLATE, Usage, analyze
-from .report import MARKER, incomplete, previous_findings, report
+from .report import MARKER, coverage, incomplete, previous_findings, report
 from .transport import GitHub, ReviewError
 
 
@@ -85,6 +85,7 @@ def run(ticket, env, usage=None):
         return "Already reviewed this revision and configuration"
 
     previous = previous_findings(old["body"]) if old else []
+    context = None
     try:
         context = Context(github, pr)
         result = analyze(
@@ -96,10 +97,7 @@ def run(ticket, env, usage=None):
             usage or Usage(),
         )
         summary = report(result, context, previous)
-        coverage = f"Files reviewed · {len(context.lines)} · " + (
-            "Central and repository guidance" if context.rules else "Central guidance"
-        )
-        body = review_comment(success, summary, pr, coverage)
+        body = review_comment(success, summary, pr, coverage(context, complete=True))
         # Escaping untrusted fields can expand them far beyond the model's output.
         if len(body) > 65_000:
             raise ReviewError("Review comment too large")
@@ -109,7 +107,9 @@ def run(ticket, env, usage=None):
             github,
             ticket.number,
             old,
-            review_comment(MARKER, incomplete(previous), pr),
+            review_comment(
+                MARKER, incomplete(previous, exc), pr, coverage(context, complete=False)
+            ),
         )
         if isinstance(exc, ReviewError):
             raise

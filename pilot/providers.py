@@ -26,6 +26,17 @@ class Provider:
     model: str
     effort: str = ""
 
+    @property
+    def flash(self):
+        return self.dialect == "go" and self.base == GO and self.model == "deepseek-v4.1-flash"
+
+    def output_limit(self, used):
+        if not self.flash:
+            return 4096
+        if type(used) is not int or not 0 <= used < FLASH_REVIEW_TOKENS:
+            raise ReviewError("Flash output budget unknown or exhausted")
+        return FLASH_REVIEW_TOKENS - used
+
     @classmethod
     def select(cls, env):
         profile = env.get("REVIEW_PROFILE", "")
@@ -66,8 +77,7 @@ class Provider:
         go = self.dialect == "go" and self.base == GO
         if not go and self.dialect not in ("openai", "anthropic"):
             raise ReviewError("Unexpected provider API")
-        flash = go and self.model == "deepseek-v4.1-flash"
-        if flash:
+        if self.flash:
             system += (
                 "\nOnly request paths listed in available_files. If empty, answer now. Never "
                 "request a path found only in patches, guidance or prose. State missing evidence "
@@ -85,10 +95,8 @@ class Provider:
         body.pop("chat_template_kwargs", None)
         if go:
             # Either turn can need most of the budget for reasoning and final JSON.
-            if flash:
-                if type(used_output) is not int or not 0 <= used_output < FLASH_REVIEW_TOKENS:
-                    raise ReviewError("Flash output budget unknown or exhausted")
-                body["max_tokens"] = FLASH_REVIEW_TOKENS - used_output
+            if self.flash:
+                body["max_tokens"] = self.output_limit(used_output)
                 body["reasoning_effort"] = "low"
                 body["response_format"] = {
                     "type": "json_schema",

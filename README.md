@@ -12,6 +12,9 @@ The [advisory comment](docs/pilot.md#read-the-decision) leads with 🟢 PASS,
 🟡 CAUTION, 🔴 BLOCK or ⚪ INCOMPLETE for the reviewed revision. It separates
 specific defects and open questions from risk and blast radius. Expand the
 area table for the evidence. CI and human approvals stay separate.
+For a mixed or oversized diff, the App lists changes outside its text review.
+Any skipped patch prevents a green result. An incomplete run explains the
+failure without exposing upstream response bodies.
 
 ## Reusable workflow
 

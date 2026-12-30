@@ -5,7 +5,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from .context import RULES
+from .context import DIFF_LIMIT, HEAD_TEXT_LIMIT, MAX_CONTEXT, MAX_READS, RULES
 from .go import confirm_go
 from .providers import Provider
 from .transport import ReviewError, send
@@ -77,14 +77,42 @@ def unique_fields(pairs):
     return result
 
 
+def line_ranges(numbers):
+    ranges = []
+    for number in sorted(numbers):
+        if ranges and number == ranges[-1][1] + 1:
+            ranges[-1][1] = number
+        else:
+            ranges.append([number, number])
+    return ",".join(str(a) if a == b else f"{a}-{b}" for a, b in ranges)
+
+
+def annotated_patches(context):
+    """Use spare diff space to distinguish valid citations from nearby evidence."""
+    remaining = DIFF_LIMIT - sum(len(item["patch"]) for item in context.patches)
+    patches = []
+    for item in context.patches:
+        lines = context.lines[item["path"]]
+        cite = {
+            side: line_ranges(n for kind, n in lines if kind == side) for side in ("new", "old")
+        }
+        cost = len(json.dumps({"cite": cite}, separators=(",", ":")))
+        if cost <= remaining:
+            item = dict(item, cite=cite)
+            remaining -= cost
+        patches.append(item)
+    return patches
+
+
 def predict(data, provider, key, session, usage):
     # A context request has nonzero output. Never give it a second full allowance
     # when the provider omits usage or supplies an invalid count.
     used_output = 0 if not usage.calls else (usage.outputs or None)
+    data["output_tokens_remaining"] = provider.output_limit(used_output)
     url, headers, body = provider.request(
         key,
         TEMPLATE.read_text(encoding="utf-8"),
-        json.dumps(data, ensure_ascii=False),
+        json.dumps(data, ensure_ascii=False, separators=(",", ":")),
         session,
         used_output=used_output,
         available_files=data["available_files"],
@@ -103,17 +131,26 @@ def predict(data, provider, key, session, usage):
 
 
 def analyze(context, pr, previous, config, check_access, usage):
+    if not context.patches:
+        raise ReviewError("No complete text patches")
     provider = Provider.select(config)
     session = str(uuid.uuid4())
     body = pr["body"] or ""
+    available = sorted((set(context.blobs) | set(context.declared)) - {RULES})
     data = {
         "title": pr["title"],
         "description": body[:8000],
         "description_truncated": len(body) > 8000,
         "repository_guidance": context.rules,
-        "patches": context.patches,
+        "patches": annotated_patches(context),
+        "omitted_file_count": len(getattr(context, "omitted", {})),
         "previous_report": previous[:5000],
-        "available_files": sorted((set(context.blobs) | set(context.declared)) - {RULES}),
+        "available_files": available,
+        "context_budget": {
+            "files": min(len(available), MAX_READS),
+            "bytes": MAX_CONTEXT if available else 0,
+            "per_changed_file": HEAD_TEXT_LIMIT if context.blobs else 0,
+        },
     }
 
     def request_review():
@@ -125,7 +162,12 @@ def analyze(context, pr, previous, config, check_access, usage):
 
     result = request_review()
     if set(result) == {"read"}:
+        # Do not fetch any more PR content when no validated second call is possible.
+        provider.output_limit(usage.outputs or None)
         data["files"] = context.read(result["read"])
         data["available_files"] = []
+        data["context_budget"] = {"files": 0, "bytes": 0, "per_changed_file": 0}
         result = request_review()
+        if set(result) == {"read"}:
+            raise ReviewError("No context rounds remain")
     return result
