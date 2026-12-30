@@ -68,7 +68,13 @@ configuration. Request a new review to use the latest settings.
 | `openai/gpt-6.2-sol/high` | `OPENAI_API_KEY` | [OpenAI Responses](https://developers.openai.com/api/docs/guides/reasoning) with high reasoning effort and `store: false` |
 
 Use the provider's exact model ID. The Go client sends its own user agent
-and a fresh session ID per review, shared by both calls. For OpenAI the last
+and a fresh session ID per review, shared by both calls. For Go's
+`deepseek-v4.1-flash`, the client requests
+[low reasoning effort](https://api-docs.deepseek.com/guides/thinking_mode/)
+within the existing 4,096-token response budget. Reasoning and the review
+share that limit. Even valid-looking JSON with a length stop is incomplete
+and never becomes a successful review. Other Go models keep their defaults.
+For OpenAI the last
 segment sets reasoning effort separately. Verify account credits and support
 for the chosen effort with synthetic data before routing private changes.
 An available model ID alone does not establish usable quota. Check the

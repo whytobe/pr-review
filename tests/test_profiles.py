@@ -91,11 +91,30 @@ class Profiles(PilotCase):
             self.assertEqual(body["model"], model)
             self.assertIn("follow_up", body["messages"][1]["content"].splitlines()[0])
             self.assertEqual(body["max_tokens"], 4096)
+            if model == "deepseek-v4.1-flash":
+                self.assertEqual(body["reasoning_effort"], "low")
+            else:
+                self.assertNotIn("reasoning_effort", body)
             self.assertNotIn("chat_template_kwargs", body)
             self.assertNotIn("model-only", json.dumps(body))
         self.assertEqual(sessions[0], sessions[1])
         self.assertNotEqual(sessions[0], sessions[2])
         self.assertEqual([UUID(c.args[2]) for c in self.guard.call_args_list], sessions)
+
+    def test_flash_only_tuning_and_truncation(self):
+        for provider in (
+            Provider.select({"REVIEW_PROFILE": "go/deepseek-v4.1-flash-preview"}),
+            Provider("openai", "https://example.invalid", "deepseek-v4.1-flash"),
+        ):
+            body = provider.request("sample", "policy", "{}", "test")[2]
+            self.assertNotIn("reasoning_effort", body)
+        truncated = completion(CLEAN, reason="length")
+        with patch("pilot.model.send", return_value=truncated) as send:
+            with self.assertRaisesRegex(ReviewError, "output token limit"):
+                self.review_profile(FLASH)
+            send.assert_called_once()
+            self.assertIn("Review incomplete", self.review)
+            self.assertNotIn("No findings", self.review)
 
     def test_enforcement_before_model_and_before_extra_context(self):
         self.guard.side_effect = [ReviewError("Denied"), None, ReviewError("Denied")]
