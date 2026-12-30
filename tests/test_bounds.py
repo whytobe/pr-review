@@ -71,7 +71,7 @@ class BoundsTests(PilotCase):
             self.assertNotIn(raw, text)
         with self.assertRaises(ReviewError):
             self.run_worker('{"findings":[{}],' + json.dumps(CLEAN)[1:])
-        self.assertIn("Review incomplete", self.comments[0]["body"])
+        self.assertIn("Review incomplete", self.review)
 
     def test_patch_syntax_and_binary_data(self):
         for patch_text in ["unknown", "@@ -1 +1 @@\n a\n b", "@@ -1 +1 @@\n@@ -3 +3 @@\n b"]:

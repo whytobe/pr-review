@@ -51,27 +51,24 @@ def event(kind="issue_comment"):
         "repository": {"id": 42, "full_name": "example/ledger"},
         "installation": {"id": 33},
     }
+    pr = {"state": "open", "number": 7}
     if kind == "issue_comment":
-        return dict(
-            common,
-            action="created",
-            issue={
-                "state": "open",
-                "number": 7,
-                "pull_request": {"url": TARGET + "/pulls/7"},
-            },
-            comment={"id": 61, "body": "/review", "user": dict(ACTOR)},
-        )
-    return dict(
-        common,
-        action="labeled",
-        label={"name": "ai-review"},
-        pull_request={
-            "state": "open",
-            "number": 7,
-            "head": {"sha": HEAD},
-        },
-    )
+        issue = dict(pr, pull_request={"url": TARGET + "/pulls/7"})
+        comment = {"id": 61, "body": "/review", "user": dict(ACTOR)}
+        return dict(common, action="created", issue=issue, comment=comment)
+    pr["head"] = {"sha": HEAD}
+    return dict(common, action="labeled", label={"name": "ai-review"}, pull_request=pr)
+
+
+def tree(sha, *entries):
+    return {
+        "truncated": False,
+        "sha": sha,
+        "tree": [
+            {"path": path, "sha": oid, "mode": mode, "type": "tree" if mode == "040000" else "blob"}
+            for path, oid, mode in entries
+        ],
+    }
 
 
 def blob(text):
@@ -82,19 +79,19 @@ def blob(text):
 def completion(answer, *, fmt="openai", reason=None):
     text = answer if isinstance(answer, str) else json.dumps(answer)
     if fmt == "openai":
+        message = {"role": "assistant", "content": text}
+        choice = {
+            "index": 0,
+            "finish_reason": reason or "stop",
+            "logprobs": None,
+            "message": message,
+        }
         return {
             "id": "chatcmpl-test",
             "object": "chat.completion",
             "created": 1,
             "model": "test",
-            "choices": [
-                {
-                    "index": 0,
-                    "finish_reason": reason or "stop",
-                    "logprobs": None,
-                    "message": {"role": "assistant", "content": text},
-                }
-            ],
+            "choices": [choice],
         }
     return {
         "id": "msg_test",
@@ -114,17 +111,8 @@ class PilotCase(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.access = self.root / "access.json"
-        self.access.write_text(
-            json.dumps(
-                {
-                    "42": {
-                        "repository": "example/ledger",
-                        "installation": 33,
-                        "requesters": [17],
-                    }
-                }
-            )
-        )
+        self.ticket = from_event("issue_comment", event())
+        self.enroll(self.ticket)
         self.config = {
             "WEBHOOK_SECRET": "w" * 40,
             "CLAIM_SECRET": "q" * 40,
@@ -189,21 +177,10 @@ class PilotCase(unittest.TestCase):
             "/issues/comments/61": self.command,
             "/issues/7/comments?per_page=100&page=1": self.comments,
             "/git/commits/" + BASE: {"tree": {"sha": TREE}},
-            "/git/trees/" + TREE: {
-                "truncated": False,
-                "sha": TREE,
-                "tree": [
-                    {"mode": "040000", "path": ".github", "sha": CONFIG_TREE},
-                    {"mode": "100644", "path": "rules.md", "sha": GUIDE},
-                ],
-            },
-            "/git/trees/" + CONFIG_TREE: {
-                "truncated": False,
-                "sha": CONFIG_TREE,
-                "tree": [
-                    {"mode": "100644", "path": "ai-review.md", "sha": CONFIG_BLOB},
-                ],
-            },
+            "/git/trees/" + TREE: tree(
+                TREE, (".github", CONFIG_TREE, "040000"), ("rules.md", GUIDE, "100644")
+            ),
+            "/git/trees/" + CONFIG_TREE: tree(CONFIG_TREE, ("ai-review.md", CONFIG_BLOB, "100644")),
             "/git/blobs/" + CONFIG_BLOB: blob("Check refund signs.\n@context rules.md"),
             "/git/blobs/" + GUIDE: blob("Refunds reduce the total."),
             "/git/blobs/" + SOURCE: blob("def total(price, refund):\n    return price + refund"),
@@ -214,10 +191,19 @@ class PilotCase(unittest.TestCase):
         self.writes = []
         self.dispatches = []
         self.fail_dispatch = False
-        self.ticket = from_event("issue_comment", event())
-        self.transport = patch("pilot.transport.request.build_opener", return_value=self)
-        self.transport.start()
-        self.addCleanup(self.transport.stop)
+        self.enterContext(patch("pilot.transport.request.build_opener", return_value=self))
+
+    def enroll(self, ticket):
+        entry = {
+            "repository": ticket.repository,
+            "installation": ticket.installation,
+            "requesters": [ticket.actor_id],
+        }
+        self.access.write_text(json.dumps({str(ticket.repo_id): entry}))
+
+    @property
+    def review(self):
+        return self.comments[-1]["body"]
 
     def post(self, path, raw, **headers):
         status = []
@@ -277,16 +263,12 @@ class PilotCase(unittest.TestCase):
             out = self.responses.pop(0)
             if callable(out):
                 out = out()
-            if isinstance(out, int):
-                status, out = out, None
         elif url.startswith(TARGET + "/"):
             self.assertEqual(auth, "Bearer target-only")
             path = url.removeprefix(TARGET)
             if method == "GET":
                 self.assertIn(path, self.github)
                 out = self.github[path]
-                if isinstance(out, int):
-                    status, out = out, None
             else:
                 self.assertIn(
                     (method, path),
@@ -301,6 +283,8 @@ class PilotCase(unittest.TestCase):
                     status = 201
         else:
             self.fail("Unexpected HTTP destination")
+        if isinstance(out, int):
+            status, out = out, None
         if status >= 400:
             raise HTTPError(url, status, "private error detail", {}, io.BytesIO(b"upstream-secret"))
         result = io.BytesIO(json.dumps(out).encode() if out is not None else b"")

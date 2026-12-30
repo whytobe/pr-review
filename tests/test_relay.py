@@ -52,20 +52,20 @@ class RelayTests(PilotCase):
 
     def test_only_explicit_pr_commands_and_the_exact_label(self):
         comment, label = event(), event("pull_request")
+
+        def ignored(data, kind="issue_comment"):
+            self.assertEqual(self.deliver(data, kind), 204)
+
         for action in ["edited", "deleted"]:
-            self.assertEqual(self.deliver(dict(comment, action=action)), 204)
+            ignored(dict(comment, action=action))
         for text in ["/review now", "Please /review", ">/review", "/review\n/review", "/REVIEW"]:
-            self.assertEqual(
-                self.deliver(dict(comment, comment=dict(comment["comment"], body=text))), 204
-            )
+            ignored(dict(comment, comment=dict(comment["comment"], body=text)))
         for action in ["opened", "synchronize", "unlabeled", "reopened", "closed", "edited"]:
-            self.assertEqual(self.deliver(dict(label, action=action), "pull_request"), 204)
-        self.assertEqual(self.deliver(dict(label, label={"name": "review"}), "pull_request"), 204)
-        self.assertEqual(self.deliver(comment, "push"), 204)
-        self.assertEqual(self.deliver(dict(comment, issue={"state": "open"})), 204)
-        self.assertEqual(
-            self.deliver(dict(comment, issue=dict(comment["issue"], state="closed"))), 204
-        )
+            ignored(dict(label, action=action), "pull_request")
+        ignored(dict(label, label={"name": "review"}), "pull_request")
+        ignored(comment, "push")
+        ignored(dict(comment, issue={"state": "open"}))
+        ignored(dict(comment, issue=dict(comment["issue"], state="closed")))
         self.assertEqual(self.dispatches, [])
         self.assertEqual(self.deliver(label, "pull_request"), 202)
         ticket = self.claim_job()

@@ -1,16 +1,12 @@
 # pr-review
 
-## On-demand pilot for multiple repositories
+## On-demand pilot
 
-Use the [GitHub App pilot](docs/pilot.md) to run a review only when an enrolled
-maintainer comments `/review` or adds the `ai-review` label. A private GitHub
-Actions controller owns the AI service and [shared review standard](prompts/pilot.md).
-Each repository can add [its own guidance](examples/repository/ai-review.md) on
-its default branch. No consumer workflow or model credential is required.
-
-The pilot is opt-in. This repository contains the controller workflow as an
-example. Merging it does not install an App or migrate any existing caller.
-The rest of this README covers the existing reusable workflow and CLI.
+The opt-in [GitHub App pilot](docs/pilot.md) reviews enrolled repositories
+only on `/review` or the `ai-review` label. A private Actions controller owns
+the AI service and [shared template](prompts/pilot.md). Each repository can
+add [local guidance](examples/repository/ai-review.md). Existing callers
+continue unchanged.
 
 ## Reusable workflow
 

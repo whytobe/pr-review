@@ -42,7 +42,7 @@ class WorkerTests(PilotCase):
         self.assertFalse((self.root / "review-ticket.json").exists())
         self.assertEqual(len(self.prompts), 1)
         self.assertEqual(self.writes[0][0], "POST")
-        review = self.comments[-1]["body"]
+        review = self.review
         for text in (
             "Changes recommended",
             "src/total.py:2 (new)",
@@ -59,8 +59,8 @@ class WorkerTests(PilotCase):
         self.run_worker(dict(CLEAN, follow_up="Refund subtraction restored."))
         self.assertEqual(self.writes[-1][:2], ("PATCH", "/issues/comments/81"))
         self.assertEqual(len(self.comments), 3)
-        self.assertIn("Previous findings", self.comments[-1]["body"])
-        self.assertIn("No findings", self.comments[-1]["body"])
+        self.assertIn("Previous findings", self.review)
+        self.assertIn("No findings", self.review)
         self.assertIn("src/total.py:2", self.prompts[-1]["messages"][-1]["content"])
 
     def test_new_configuration_is_not_cached(self):
@@ -90,7 +90,7 @@ class WorkerTests(PilotCase):
         self.github["/git/trees/" + TREE]["tree"] = []
         self.run_worker(REVIEW_FORMAT="anthropic")
         self.assertEqual(self.prompts[0]["system"], TEMPLATE.read_text())
-        self.assertIn("Central guidance", self.comments[0]["body"])
+        self.assertIn("Central guidance", self.review)
         self.assertEqual(
             json.loads(self.prompts[0]["messages"][0]["content"])["repository_guidance"], ""
         )
@@ -117,13 +117,17 @@ class WorkerTests(PilotCase):
         ]:
             with self.subTest(paths=paths), self.assertRaises(ReviewError):
                 self.run_worker({"read": paths})
-            self.assertIn("Review incomplete", self.comments[-1]["body"])
+            self.assertIn("Review incomplete", self.review)
         count = len(self.prompts)
         self.responses.append(completion({"read": ["rules.md"]}))
         with self.assertRaises(ReviewError):
             self.run_worker({"read": ["rules.md"]})
         self.assertEqual(len(self.prompts), count + 2)
         self.assertEqual(self.responses, [])
+
+    def assert_refused(self, obj, changes):
+        with self.subTest(keys=list(changes)), patch.dict(obj, changes):
+            self.assertRaises(ReviewError, run, self.ticket, self.env)
 
     def test_denied_access_cannot_call_provider_or_publish(self):
         for field, obj, value in [
@@ -140,25 +144,18 @@ class WorkerTests(PilotCase):
             ("sha", self.pr["head"], "HEAD"),
             ("APP_INSTALLATION", self.env, "99"),
         ]:
-            with (
-                self.subTest(field=field),
-                patch.dict(obj, {field: value}),
-                self.assertRaises(ReviewError),
-            ):
-                run(self.ticket, self.env)
+            self.assert_refused(obj, {field: value})
         self.github["/issues/comments/61"] = 404
-        with self.assertRaises(ReviewError):
-            run(self.ticket, self.env)
+        self.assertRaises(ReviewError, run, self.ticket, self.env)
         self.assertEqual((self.prompts, self.writes), ([], []))
 
     def test_removed_label_and_new_head_require_a_fresh_request(self):
         self.ticket = from_event("pull_request", event("pull_request"))
         for part, override in [(self.pr, {"labels": []}), (self.pr["head"], {"sha": "0" * 40})]:
-            with patch.dict(part, override), self.assertRaises(ReviewError):
-                run(self.ticket, self.env)
+            self.assert_refused(part, override)
         self.assertEqual((self.prompts, self.writes), ([], []))
         self.run_worker()
-        self.assertIn("No findings", self.comments[0]["body"])
+        self.assertIn("No findings", self.review)
 
     def test_revocation_between_rounds_and_head_change_before_publish(self):
         def revoke():
@@ -166,8 +163,7 @@ class WorkerTests(PilotCase):
             return completion({"read": ["rules.md"]})
 
         self.responses.append(revoke)
-        with self.assertRaises(ReviewError):
-            run(self.ticket, self.env)
+        self.assertRaises(ReviewError, run, self.ticket, self.env)
         self.assertEqual(len(self.prompts), 1)
         self.actor["permission"] = "write"
 
@@ -176,8 +172,7 @@ class WorkerTests(PilotCase):
             return completion(CLEAN)
 
         self.responses.append(push)
-        with self.assertRaises(ReviewError):
-            run(self.ticket, self.env)
+        self.assertRaises(ReviewError, run, self.ticket, self.env)
         self.assertEqual(len(self.prompts), 2)
         self.assertEqual(self.writes, [])
 
@@ -196,14 +191,14 @@ class WorkerTests(PilotCase):
             self.responses.append(response)
             with self.assertRaises(ReviewError) as err:
                 run(self.ticket, self.env)
-            body = self.comments[-1]["body"]
+            body = self.review
             self.assertIn("Review incomplete", body)
             self.assertNotIn("No findings", body)
             self.assertNotIn("upstream-secret", str(err.exception) + body)
             self.assertNotIn("complete:", body)
         self.assertEqual(len(self.prompts), 9)
         self.run_worker()
-        self.assertIn("No findings", self.comments[0]["body"])
+        self.assertIn("No findings", self.review)
         self.assertEqual(len(self.comments), 1)
 
     def test_invalid_or_truncated_patches_stop_before_model(self):
@@ -221,30 +216,20 @@ class WorkerTests(PilotCase):
             (self.github, {"/git/blobs/" + CONFIG_BLOB: blob("@context .env")}),
             (self.github, {"/git/blobs/" + CONFIG_BLOB: 403}),
         ]:
-            with (
-                self.subTest(override=list(changes)),
-                patch.dict(obj, changes),
-                self.assertRaises(ReviewError),
-            ):
-                run(self.ticket, self.env)
-            self.assertIn("Review incomplete", self.comments[-1]["body"])
+            self.assert_refused(obj, changes)
+            self.assertIn("Review incomplete", self.review)
         self.assertEqual(self.prompts, [])
 
     def test_missing_provider_configuration_never_falls_back(self):
         for key in ["REVIEW_MODEL", "REVIEW_API_KEY", "REVIEW_BASE_URL", "REVIEW_FORMAT"]:
-            with (
-                self.subTest(key=key),
-                patch.dict(self.env, {key: ""}),
-                self.assertRaises(ReviewError),
-            ):
-                run(self.ticket, self.env)
+            self.assert_refused(self.env, {key: ""})
         self.assertEqual(self.prompts, [])
         self.assertEqual(len(self.comments), 1)
-        self.assertIn("Review incomplete", self.comments[-1]["body"])
+        self.assertIn("Review incomplete", self.review)
 
     def test_partial_context_causes_no_verdict(self):
         self.github["/git/blobs/" + SOURCE] = blob("ก" * 16001)
         with self.assertRaises(ReviewError):
             self.run_worker({"read": ["src/total.py"]})
         self.assertEqual(len(self.prompts), 1)
-        self.assertIn("No verdict", self.comments[0]["body"])
+        self.assertIn("No verdict", self.review)

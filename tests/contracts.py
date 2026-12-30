@@ -91,10 +91,7 @@ class ContractTests(PilotCase):
         # Specialize the issue to a PR conversation and supply the two explicit triggers.
         comment, label = deepcopy(self.comment), deepcopy(self.label)
         comment["issue"]["pull_request"] = {
-            "url": "https://api.github.com/repos/example/project/pulls/1",
-            "html_url": "https://github.com/example/project/pull/1",
-            "diff_url": "https://github.com/example/project/pull/1.diff",
-            "patch_url": "https://github.com/example/project/pull/1.patch",
+            key: label["pull_request"][key] for key in ("url", "html_url", "diff_url", "patch_url")
         }
         comment["comment"]["body"] = "/review"
         label["label"]["name"] = "ai-review"
@@ -114,17 +111,7 @@ class ContractTests(PilotCase):
             self.assertEqual(ticket.actor_id, payload["sender"]["id"])
             self.assertEqual(ticket.installation, payload["installation"]["id"])
             self.assertEqual(ticket.repo_id, payload["repository"]["id"])
-            self.access.write_text(
-                json.dumps(
-                    {
-                        str(ticket.repo_id): {
-                            "repository": ticket.repository,
-                            "installation": ticket.installation,
-                            "requesters": [ticket.actor_id],
-                        }
-                    }
-                )
-            )
+            self.enroll(ticket)
             self.assertEqual(self.deliver(payload, kind), 202)
             self.assertFalse(validator.is_valid({}))
 
@@ -155,16 +142,8 @@ class ContractTests(PilotCase):
         pr["base"]["repo"].update(self.pr["base"]["repo"])
         pr["base"].update(ref="main", sha=self.pr["base"]["sha"])
         pr["head"]["sha"] = HEAD
-        pr.update(
-            number=7,
-            state="open",
-            merged=False,
-            labels=[],
-            requested_teams=[],
-            changed_files=1,
-            additions=1,
-            deletions=1,
-        )
+        pr.update({k: v for k, v in self.pr.items() if k not in ("head", "base")})
+        pr.update(labels=[], requested_teams=[])
         actor = self.example(
             "repository-collaborator-permission-response-if-user-has-admin-permissions"
         )
@@ -192,21 +171,18 @@ class ContractTests(PilotCase):
                 full = dict(self.example(name), **data)
                 if part == "commits":
                     full["tree"] = dict(self.example(name)["tree"], **data["tree"])
-                if part == "trees":
-                    for entry in full["tree"]:
-                        entry["type"] = "tree" if entry["mode"] == "040000" else "blob"
                 op = self.operation("/git/" + part + "/{" + param + "}", "get")
                 self.validator(op["responses"]["200"]).validate(full)
                 self.github[path] = full
         self.run_worker()
-        self.assertIn("No findings", self.comments[-1]["body"])
+        self.assertIn("No findings", self.review)
 
     def test_sdk_validated_responses(self):
         for fmt, model in [("openai", ChatCompletion), ("anthropic", Message)]:
             response = model.model_validate(completion(CLEAN, fmt=fmt))
             self.responses.append(response.model_dump(mode="json"))
             run(self.ticket, {**self.env, "REVIEW_FORMAT": fmt})
-            self.assertIn("No findings", self.comments[-1]["body"])
+            self.assertIn("No findings", self.review)
         self.assertEqual(len(self.prompts), 2)
 
 
