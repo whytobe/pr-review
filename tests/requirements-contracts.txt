@@ -1,0 +1,5 @@
+# Optional schema checks only. The review worker uses the standard library.
+anthropic==2.25.0
+openai==3.76.1
+openapi-schema-validator==0.9.0
+PyYAML==6.0.5

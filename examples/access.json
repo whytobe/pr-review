@@ -1,0 +1,7 @@
+{
+  "12345678": {
+    "repository": "example-org/ledger",
+    "installation": 87654321,
+    "requesters": [111111, 222222]
+  }
+}

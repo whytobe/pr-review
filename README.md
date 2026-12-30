@@ -1,5 +1,15 @@
 # pr-review
 
+## On-demand pilot
+
+The opt-in [GitHub App pilot](docs/pilot.md) reviews enrolled repositories
+only on `/review` or the `ai-review` label. A private Actions controller owns
+the AI service and [shared template](prompts/pilot.md). Each repository can
+add [local guidance](examples/repository/ai-review.md). Existing callers
+continue unchanged.
+
+## Reusable workflow
+
 Self-hosted PR review tooling, packaged as a **reusable GitHub Actions
 workflow**: a deterministic PR-body hygiene check plus LLM code review with
 pluggable endpoint, model, and per-profile prompts. Any repo adopts it with a

@@ -1,0 +1,88 @@
+"""Render only validated review data. A failed or partial review cannot be clean."""
+
+import html
+import re
+
+from .transport import ReviewError
+
+MARKER = "<!-- on-demand-pr-review:v1 -->"
+SEVERITIES = ("blocker", "important")
+FIELDS = {
+    "severity",
+    "path",
+    "side",
+    "line",
+    "origin",
+    "scenario",
+    "evidence",
+    "impact",
+    "fix",
+    "test",
+}
+
+
+def plain(value, limit=500):
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or len(value) > limit
+        or any(not char.isprintable() for char in value)
+        or re.search(r"(?i)https?://|<think|<!--", value)
+    ):
+        raise ReviewError("Unexpected review text")
+    # Quotes, lists, mentions and remote Markdown images are never model-controlled.
+    value = html.escape(value.strip()).replace("@", "＠")
+    return re.sub(r"([\\\[\]\x60*_~!|])", r"\\\1", value)
+
+
+def finding(item, context):
+    if not isinstance(item, dict) or set(item) != FIELDS:
+        raise ReviewError("Incomplete finding")
+    path, side, line = item["path"], item["side"], item["line"]
+    if not (
+        item["severity"] in SEVERITIES
+        and item["origin"] in ("introduced", "exposed")
+        and isinstance(path, str)
+        and side in ("new", "old")
+        and type(line) is int
+        and line > 0
+        and (side, line) in context.lines.get(path, set())
+    ):
+        raise ReviewError("Finding lacks a valid changed line")
+    return "\n".join(
+        [
+            f"**{item['severity'].title()}** · {plain(path, 512)}:{line} ({side}) · {item['origin']}",
+            f"- Scenario · {plain(item['scenario'])}",
+            f"- Evidence · {plain(item['evidence'])}",
+            f"- Impact · {plain(item['impact'])}",
+            f"- Fix · {plain(item['fix'])}",
+            f"- Regression check · {plain(item['test'])}",
+        ]
+    )
+
+
+def report(result, context):
+    if set(result) != {"findings", "questions", "checked", "follow_up"}:
+        raise ReviewError("Invalid review fields")
+    items, questions = result["findings"], result["questions"]
+    if (
+        not isinstance(items, list)
+        or len(items) > 5
+        or not isinstance(questions, list)
+        or len(questions) > 3
+    ):
+        raise ReviewError("Invalid review counts")
+    entries = [finding(item, context) for item in items]
+    verdict = "No findings" if not questions else "Open questions"
+    if entries:
+        ordered = sorted(
+            zip(items, entries), key=lambda pair: SEVERITIES.index(pair[0]["severity"])
+        )
+        entries = [entry for _, entry in ordered]
+        verdict = "Changes recommended" if ordered[0][0]["severity"] == "blocker" else "Findings"
+    parts = [f"### {verdict}", f"Checked · {plain(result['checked'])}", *entries]
+    if questions:
+        parts.append("**Questions**\n" + "\n".join(f"- {plain(q)}" for q in questions))
+    if result["follow_up"] != "":
+        parts.append("**Previous findings** · " + plain(result["follow_up"]))
+    return "\n\n".join(parts)
