@@ -94,6 +94,9 @@ class Profiles(PilotCase):
             self.assertEqual(body["model"], model)
             self.assertIn("follow_up", body["messages"][1]["content"].splitlines()[0])
             self.assertEqual(body["max_tokens"], limit)
+            data = json.loads(body["messages"][1]["content"].split("\n", 1)[1])
+            self.assertEqual(data["output_tokens_remaining"], limit)
+            self.assertEqual(data["context_budget"]["files"], 0 if limit == 6778 else 2)
             if model == "deepseek-v4.1-flash":
                 self.assertEqual(body["reasoning_effort"], "low")
                 self.assertNotIn("thinking", body)
@@ -123,9 +126,14 @@ class Profiles(PilotCase):
             read = completion({"read": ["rules.md"]})
             if count is not None:
                 read["usage"] = {"prompt_tokens": 100, "completion_tokens": count}
-            with self.subTest(count=count), patch("pilot.model.send", return_value=read) as send:
+            with (
+                self.subTest(count=count),
+                patch("pilot.model.send", return_value=read) as send,
+                patch("pilot.context.Context.read") as fetch,
+            ):
                 with self.assertRaisesRegex(ReviewError, "output budget"):
                     self.review_profile(FLASH)
+                fetch.assert_not_called()
                 send.assert_called_once()
                 self.assertIn("Review incomplete", self.review)
 
@@ -168,7 +176,9 @@ class Profiles(PilotCase):
 
     def test_enforcement_before_model_and_before_extra_context(self):
         self.guard.side_effect = [ReviewError("Denied"), None, ReviewError("Denied")]
-        with patch("pilot.model.send", return_value=completion({"read": ["rules.md"]})) as send:
+        read = completion({"read": ["rules.md"]})
+        read["usage"] = {"prompt_tokens": 100, "completion_tokens": 31}
+        with patch("pilot.model.send", return_value=read) as send:
             with self.assertRaisesRegex(ReviewError, "Denied"):
                 self.review_profile(FLASH)
             send.assert_not_called()

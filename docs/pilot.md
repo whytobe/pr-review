@@ -26,16 +26,49 @@ applicable recommendation. A successful job can publish a red review.
 
 | Recommendation | What it means | Next step |
 | --- | --- | --- |
-| ⚪ INCOMPLETE | Missing or invalid evidence, partial input or a failed request. No result counts. | Review manually or request another pass after recovery. |
+| ⚪ INCOMPLETE | No usable text patch, invalid evidence or a failed request. No result counts. | Read the reason and review manually or request another pass after recovery. |
 | 🔴 BLOCK | At least one credible material defect at a changed line. | Fix the cause and check the proposed regression case. |
-| 🟡 CAUTION | A warning, open question or previously reported defect still awaiting verification. | Resolve the question, correct the issue or explicitly accept the trade-off. |
-| 🟢 PASS | No actionable defects, unanswered questions or unverified prior findings in the reviewed scope. | Check CI and human approvals on the same revision. |
+| 🟡 CAUTION | A skipped patch, warning, open question or previously reported defect still awaiting verification. | Inspect omitted files and resolve or explicitly accept outstanding concerns. |
+| 🟢 PASS | All changed files had complete text patches and no actionable defects, open questions or unverified prior findings remain. | Check CI and human approvals on the same revision. |
 
 Each `important` finding counts as one warning. Questions stay separate from
 defects. No request means no assessment. After a push, an old comment may
 remain visible. The heading shows the reviewed head's short SHA. Compare the
 full head and base in the footer with the intended revisions and request a
 new review when they differ.
+
+### Review coverage
+
+The worker validates the file list, totals, paths (including rename sources)
+and all available hunks before inference. GitHub can omit a text patch for a
+binary, large text file or metadata change. The worker lists each omission in
+the comment, without guessing the file type or sending the omitted blob.
+When complete patches exceed 96,000 characters, the smallest whole patches
+fit first, with original order breaking ties. The model sees them in PR order.
+This maximizes file count and may leave a large, important change for a human.
+Check the listed paths before merging. A split PR can make a large patch fit.
+
+A defect in a reviewed change still warrants BLOCK. Other partial reviews get
+at least CAUTION, even with zero findings. No area receives a green check and
+claimed fixes of prior findings remain unverified until coverage is complete.
+If no patch fits, the worker spends no model call and posts INCOMPLETE.
+Missing totals, truncated hunks, duplicate paths and sensitive paths stop the
+entire review. The comment shows a fixed reason or HTTP status, never raw
+provider output. The worker never retries by itself.
+
+The first request shows the remaining file, byte and completion budgets.
+The model can request one set of up to three paths. Complete additions and
+modified files whose full contents already match the Git blob ID are excluded
+from the choices. Base-only files declared with `@context` must fit in full.
+The controller divides the remaining 48,000-byte allowance between requested
+head files, up to 16,000 bytes each. For a larger text file it reads a bounded
+source blob (up to 1,000,000 bytes) and extracts complete lines within 24 lines
+of the changed hunk boundaries. It merges overlaps and narrows the windows
+to fit, including range headers in the UTF-8 byte count. If even a complete
+window cannot fit, the run is incomplete. The comment identifies supplemental
+excerpts separately. They cannot establish the absence of code elsewhere.
+Only changed lines in the original patch can support a finding. Compact line
+ranges use spare diff space to help the model cite the correct side and line.
 
 Risk estimates the consequences of a mistake. The worker maps the reported
 behavior to high for money, access, data loss or critical flows, medium for
@@ -208,9 +241,10 @@ legacy automatic caller separately.
   across the two calls. Other profiles allow 4,096 per call. Each generation
   has a 120-second HTTP timeout. No retries or fallback. Set provider spending
   caps. Filters cannot detect every secret or prevent all model mistakes.
-- Missing patches, unsupported binary changes, provider errors and invalid
-  findings fail the job. The worker posts **⚪ INCOMPLETE** when still
-  authorized and current. A stale request or outage can leave an old comment.
+- See [review coverage](#review-coverage) for mixed changes. Provider errors,
+  unusable inputs and invalid findings fail the job. The worker posts
+  **⚪ INCOMPLETE** when still authorized and current. A stale request or
+  outage can leave an old comment.
 - Check App deliveries, then the private Actions queue and worker log. HTTP 202
   means dispatched, 204 ignored or duplicate, 401 invalid authentication.
   Redeliver a 502 dispatch failure. For a 410 claim (expired, disabled or used),

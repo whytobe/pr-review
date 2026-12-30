@@ -4,7 +4,7 @@ import html
 import re
 
 from .assessment import AREAS, MAX_PREVIOUS, RISK, SEVERITIES, validate
-from .transport import ReviewError
+from .transport import RequestError, ReviewError
 
 MARKER = "<!-- on-demand-pr-review:v1 -->"
 ESCAPES = r"([\\\[\]\x60*_~!|])"
@@ -62,15 +62,97 @@ def previous_findings(body):
     return entries
 
 
-def incomplete(previous):
+# These are controller-authored messages. Never interpolate an arbitrary
+# exception, provider response, PR payload or configuration into a comment.
+PUBLIC_REASONS = {
+    "Expected between 1 and 100 changed files",
+    "Incomplete PR file list",
+    "Duplicate changed file",
+    "No complete text patches",
+    "Truncated patch hunk",
+    "Malformed patch",
+    "Invalid patch hunk",
+    "Partial patch requires manual review",
+    "Path requires manual review",
+    "Non-text context requires manual review",
+    "Context exceeds the review limit",
+    "Incomplete or binary context",
+    "Missing declared context",
+    "Too many declared context files",
+    "No complete context window fits the byte budget",
+    "Invalid context request",
+    "No context rounds remain",
+    "Model reached the output token limit",
+    "Flash output budget unknown or exhausted",
+    "Invalid model response",
+    "Model response incomplete",
+    "Invalid review fields",
+    "Finding lacks a valid changed line",
+    "Missing or duplicate review coverage",
+    "Missing or unexpected previous finding",
+    "Invalid follow-up reference",
+    "Review comment too large",
+    "Unexpected review text",
+    "Review lacks meaningful evidence",
+    "Upstream response exceeds the size limit",
+    "Upstream unavailable or invalid JSON",
+    "Go rolling allowance unavailable",
+    "Go weekly allowance unavailable",
+    "Go monthly allowance unavailable",
+    "Go allowance or privacy metadata missing",
+    "Go could not confirm the no-training policy",
+    "Go could not confirm zero data retention for DeepSeek",
+}
+
+
+def reason(error):
+    if isinstance(error, RequestError) and type(error.status) is int and 400 <= error.status <= 599:
+        return f"Upstream HTTP {error.status}"
+    if isinstance(error, ReviewError) and str(error) in PUBLIC_REASONS:
+        return str(error)
+    return "The controller could not validate the review data or configuration"
+
+
+def incomplete(previous, error=None):
     parts = [
         "## ⚪ INCOMPLETE · Review incomplete",
-        "No verdict. Check the controller run and request a fresh review with `/review`.",
+        f"**Reason** · {reason(error)}.",
+        "No verdict. Review manually or request `/review` after resolving the cause.",
     ]
     if previous:
         parts.append("**Previous findings awaiting a fresh review**")
         parts.append("\n".join(PENDING + plain(item) for item in previous))
     return "\n\n".join(parts)
+
+
+def coverage(context, *, complete):
+    if context is None:
+        return ""
+    parts = []
+    reviewed, omitted = len(context.lines), context.omitted
+    if complete:
+        guidance = "Central and repository guidance" if context.rules else "Central guidance"
+        parts.append(f"Files reviewed · {reviewed} of {reviewed + len(omitted)} · {guidance}")
+    if omitted:
+        parts.append("**Not reviewed · manual inspection required**")
+        parts.extend(f"- {display_path(path)} · {why}" for path, why in omitted.items())
+    if complete and context.excerpts:
+        parts.append(
+            "Additional context from excerpts only · "
+            + ", ".join(display_path(path) for path in context.excerpts)
+        )
+    text = "\n".join(parts)
+    if len(text) > 30_000:
+        # Keep exceptionally long names from displacing prior findings or
+        # creating a half-rendered Markdown list.
+        text = text[:30_000].rsplit("\n", 1)[0] + "\n- List shortened. Check all changed files."
+    return text
+
+
+def display_path(path):
+    # A valid Git filename may contain Markdown, mentions or comment syntax.
+    escaped = html.escape(path).replace("@", "＠")
+    return re.sub(ESCAPES, r"\\\1", escaped)
 
 
 def finding(item, *, leading):
@@ -91,7 +173,7 @@ def _count(n, noun):
     return f"{n} {noun}{'' if n == 1 else 's'}"
 
 
-def _overview(result, ordered):
+def _overview(result, ordered, partial):
     questions = result["questions"]
     blockers = sum(item["severity"] == "blocker" for item in ordered)
     counts = [
@@ -110,6 +192,8 @@ def _overview(result, ordered):
         title = "🟡 CAUTION · Open questions"
     elif pending:
         title = "🟡 CAUTION · Recheck previous findings"
+    elif partial:
+        title = "🟡 CAUTION · Partial review"
     else:
         title = "🟢 PASS · No findings in the reviewed changes"
     if ordered:
@@ -118,8 +202,12 @@ def _overview(result, ordered):
         lead = f"**Verify · {AREAS[questions[0]['area']]}** · {evidence(questions[0]['question'])}"
     elif pending:
         lead = "Confirm whether the earlier findings were fixed."
+    elif partial:
+        lead = "Review the omitted files manually before merging."
     else:
         lead = "Continue with the normal CI and approval process."
+    if partial:
+        counts.append(_count(partial, "file") + " not reviewed")
     return [
         f"## {title}",
         lead,
@@ -131,7 +219,7 @@ def _overview(result, ordered):
     ]
 
 
-def _coverage(result, ordered):
+def _coverage(result, ordered, incomplete_diff):
     # Only reported areas appear. Direct evidence of a defect takes precedence.
     rows = {}
     limited = (
@@ -141,7 +229,7 @@ def _coverage(result, ordered):
     )
     for item in result["checked"]:
         # One observed detail cannot clear a broad category with open issues.
-        partial = limited and item["area"] in ("requirements", "correctness")
+        partial = incomplete_diff or (limited and item["area"] in ("requirements", "correctness"))
         rows[item["area"]] = ("Checked only" if partial else "🟢 Pass", evidence(item["evidence"]))
     for item in reversed(result["questions"]):
         rows[item["area"]] = ("⚪ Unverified", evidence(item["question"]))
@@ -176,8 +264,19 @@ def _rechecks(result, previous):
 
 def report(result, context, previous=()):
     validate(result, context, previous)
+    partial = len(getattr(context, "omitted", {}))
+    if partial and previous:
+        # An omitted change might be the old defect or the claimed fix.
+        notes = [
+            dict(note, status="unverified", evidence="Confirm the fix against the omitted files.")
+            if note["status"] == "resolved"
+            else note
+            for note in result["follow_up"]
+        ]
+        result = dict(result, follow_up=notes)
+        validate(result, context, previous)
     ordered = sorted(result["findings"], key=lambda item: SEVERITIES.index(item["severity"]))
-    parts = _overview(result, ordered)
+    parts = _overview(result, ordered, partial)
     # The overview already shows the first impact or the first question.
     parts.extend(finding(item, leading=i == 0) for i, item in enumerate(ordered))
     questions = result["questions"] if ordered else result["questions"][1:]
@@ -190,5 +289,5 @@ def report(result, context, previous=()):
         )
     if previous:
         parts.append(_rechecks(result, previous))
-    parts.append(_coverage(result, ordered))
+    parts.append(_coverage(result, ordered, partial))
     return "\n\n".join(parts)
