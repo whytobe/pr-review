@@ -17,7 +17,10 @@ def claim(env):
     data = send(
         "POST",
         endpoint(env["PILOT_RELAY_URL"]) + "/claim",
-        {"Authorization": "Bearer " + env["CLAIM_SECRET"]},
+        {
+            "Authorization": "Bearer " + env["CLAIM_SECRET"],
+            "User-Agent": "whytobe-pr-review/1.0 (GitHub Actions controller)",
+        },
         {"job": job},
         limit=2048,
     )
