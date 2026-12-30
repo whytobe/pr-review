@@ -21,6 +21,45 @@ FIELDS = {
 }
 
 
+def review_schema(available_files):
+    """Constrain generation. The checks below still own validation and publication."""
+
+    def closed(**fields):
+        return {
+            "type": "object",
+            "properties": fields,
+            "additionalProperties": False,
+            "required": list(fields),
+        }
+
+    def sequence(item, count):
+        return {"type": "array", "items": item, "maxItems": count}
+
+    text = {"type": "string", "minLength": 1, "maxLength": 500}
+    issue = closed(
+        severity={"type": "string", "enum": list(SEVERITIES)},
+        path={"type": "string", "minLength": 1, "maxLength": 512},
+        side={"type": "string", "enum": ["new", "old"]},
+        line={"type": "integer", "minimum": 1},
+        origin={"type": "string", "enum": ["introduced", "exposed"]},
+        scenario=text,
+        evidence=text,
+        impact=text,
+        fix=text,
+        test=text,
+    )
+    answer = closed(
+        findings=sequence(issue, 5),
+        questions=sequence(text, 3),
+        checked=text,
+        follow_up={"type": "string", "maxLength": 500},
+    )
+    if not available_files:
+        return answer
+    paths = sequence({"type": "string", "enum": list(available_files)}, 3)
+    return {"type": "object", "anyOf": [answer, closed(read={**paths, "minItems": 1})]}
+
+
 def plain(value, limit=500):
     if (
         not isinstance(value, str)

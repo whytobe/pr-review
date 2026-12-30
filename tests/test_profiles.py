@@ -96,8 +96,22 @@ class Profiles(PilotCase):
             self.assertEqual(body["max_tokens"], limit)
             if model == "deepseek-v4.1-flash":
                 self.assertEqual(body["reasoning_effort"], "low")
+                self.assertNotIn("thinking", body)
+                self.assertEqual(body["response_format"]["type"], "json_schema")
+                contract = body["response_format"]["json_schema"]
+                self.assertIs(contract["strict"], True)
+                schema = contract["schema"]
+                if len(sessions) == 1:
+                    _, read = schema["anyOf"]
+                    self.assertEqual(
+                        read["properties"]["read"]["items"]["enum"], ["rules.md", "src/total.py"]
+                    )
+                else:
+                    self.assertNotIn("anyOf", schema)
+                    self.assertEqual(set(schema["required"]), set(CLEAN))
             else:
                 self.assertNotIn("reasoning_effort", body)
+                self.assertNotIn("response_format", body)
             self.assertNotIn("chat_template_kwargs", body)
             self.assertNotIn("model-only", json.dumps(body))
         self.assertEqual(sessions[0], sessions[1])
@@ -123,6 +137,7 @@ class Profiles(PilotCase):
             body = provider.request("sample", "policy", "{}", "test")[2]
             self.assertNotIn("reasoning_effort", body)
             self.assertEqual(body["max_tokens"], 4096)
+            self.assertNotIn("response_format", body)
         truncated = completion(CLEAN, reason="length")
         with patch("pilot.model.send", return_value=truncated) as send:
             with self.assertRaisesRegex(ReviewError, "output token limit"):
@@ -130,6 +145,26 @@ class Profiles(PilotCase):
             send.assert_called_once()
             self.assertIn("Review incomplete", self.review)
             self.assertNotIn("No findings", self.review)
+
+    def test_flash_schema_never_replaces_local_checks(self):
+        for invalid in [
+            {"read": ["not-advertised"]},
+            {**CLEAN, "findings": [dict(FINDING, line=999)]},
+            {**CLEAN, "checked": "<!-- misleading -->"},
+            {"findings": [], "checked": "all good"},
+        ]:
+            with patch("pilot.model.send", return_value=completion(invalid)) as send:
+                with self.assertRaises(ReviewError):
+                    self.review_profile(FLASH)
+                send.assert_called_once()
+                self.assertIn("Review incomplete", self.review)
+        read = completion({"read": ["rules.md"]})
+        read["usage"] = {"prompt_tokens": 30, "completion_tokens": 45}
+        with patch("pilot.model.send", return_value=read) as send:
+            with self.assertRaises(ReviewError):
+                self.review_profile(FLASH)
+            self.assertEqual(send.call_count, 2)
+            self.assertIn("Review incomplete", self.review)
 
     def test_enforcement_before_model_and_before_extra_context(self):
         self.guard.side_effect = [ReviewError("Denied"), None, ReviewError("Denied")]
