@@ -16,6 +16,7 @@ from .support import (
     CONFIG_BLOB,
     CONFIG_TREE,
     FINDING,
+    FIXED,
     HEAD,
     SOURCE,
     TREE,
@@ -44,7 +45,7 @@ class WorkerTests(PilotCase):
         self.assertEqual(self.writes[0][0], "POST")
         review = self.review
         for text in (
-            "Changes recommended",
+            "🔴 BLOCK · Fix before merge",
             "src/total.py:2 (new)",
             "Regression check",
             "No tests executed",
@@ -56,7 +57,7 @@ class WorkerTests(PilotCase):
         self.assertIn("Already reviewed", run(self.ticket, self.env))
         self.assertEqual(len(self.prompts), 1)
         self.pr["head"]["sha"] = "9" * 40
-        self.run_worker(dict(CLEAN, follow_up="Refund subtraction restored."))
+        self.run_worker(dict(CLEAN, follow_up=[FIXED]))
         self.assertEqual(self.writes[-1][:2], ("PATCH", "/issues/comments/81"))
         self.assertEqual(len(self.comments), 3)
         self.assertIn("Previous findings", self.review)

@@ -9,7 +9,7 @@ from pathlib import Path
 from .access import Ticket, verify_request
 from .context import Context
 from .model import TEMPLATE, Usage, analyze
-from .report import MARKER, report
+from .report import MARKER, incomplete, previous_findings, report
 from .transport import GitHub, ReviewError
 
 
@@ -59,6 +59,20 @@ def publish(github, number, old, body):
         raise ReviewError("GitHub did not confirm the review comment")
 
 
+def review_comment(marker, summary, pr, coverage=None):
+    # A push does not trigger a review. Keep the reviewed commit next to the decision.
+    head = pr["head"]["sha"]
+    heading, _, content = summary.partition("\n")
+    body = f"{marker}\n{heading} · `{head[:8]}`\n{content}"
+    if coverage:
+        body += f"\n\n{coverage}"
+    return (
+        f"{body}\n\n**AI review only** · Head `{head}` · base `{pr['base']['sha']}`\n\n"
+        "No tests executed by this reviewer. Check CI and approvals separately. "
+        "Request `/review` again if the revision changes."
+    )
+
+
 def run(ticket, env, usage=None):
     if str(ticket.installation) != env["APP_INSTALLATION"] or not env["APP_SLUG"]:
         raise ReviewError("App installation mismatch")
@@ -70,42 +84,39 @@ def run(ticket, env, usage=None):
     if old and old["body"].startswith(success + "\n"):
         return "Already reviewed this revision and configuration"
 
-    heading = (
-        "## AI review · advisory\n\n"
-        f"Head {pr['head']['sha']} · base {pr['base']['sha']}\n\n"
-        "Static analysis only. No tests executed by this reviewer."
-    )
+    previous = previous_findings(old["body"]) if old else []
     try:
         context = Context(github, pr)
         result = analyze(
             context,
             pr,
-            old["body"] if old else "",
+            "\n".join(f"{n}. {issue}" for n, issue in enumerate(previous, 1)),
             env,
             lambda: ensure_current(github, ticket, pr),
             usage or Usage(),
         )
-        summary = report(result, context)
+        summary = report(result, context, previous)
+        coverage = f"Files reviewed · {len(context.lines)} · " + (
+            "Central and repository guidance" if context.rules else "Central guidance"
+        )
+        body = review_comment(success, summary, pr, coverage)
+        # Escaping untrusted fields can expand them far beyond the model's output.
+        if len(body) > 65_000:
+            raise ReviewError("Review comment too large")
     except (ReviewError, KeyError, TypeError, ValueError, AttributeError, RecursionError) as exc:
         ensure_current(github, ticket, pr)
         publish(
             github,
             ticket.number,
             old,
-            (
-                f"{MARKER}\n{heading}\n\n### Review incomplete\n\n"
-                "No verdict. Check the private controller run and request a fresh review."
-            ),
+            review_comment(MARKER, incomplete(previous), pr),
         )
         if isinstance(exc, ReviewError):
             raise
         raise ReviewError("Incomplete review data") from exc
 
     ensure_current(github, ticket, pr)
-    coverage = f"Files reviewed · {len(context.lines)} · " + (
-        "Central and repository guidance" if context.rules else "Central guidance"
-    )
-    publish(github, ticket.number, old, f"{success}\n{heading}\n\n{coverage}\n\n{summary}")
+    publish(github, ticket.number, old, body)
     return "Review published"
 
 

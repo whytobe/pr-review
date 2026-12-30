@@ -1,0 +1,138 @@
+"""The shared model contract. Only the controller decides the overall and per-area results."""
+
+from .transport import ReviewError
+
+SEVERITIES = ("blocker", "important")
+AREAS = {
+    "requirements": "Requirements",
+    "correctness": "Correctness",
+    "security": "Security & privacy",
+    "data": "Data integrity",
+    "reliability": "Reliability",
+    "performance": "Performance & cost",
+    "compatibility": "Compatibility",
+    "maintainability": "Maintainability",
+    "testing": "Tests",
+    "release": "Release & operations",
+    "ux": "UX & accessibility",
+}
+MAX_PREVIOUS = 10
+RISK = {
+    "money": "High (money)",
+    "access": "High (access control)",
+    "data_loss": "High (data loss or corruption)",
+    "critical_flow": "High (critical flow)",
+    "recoverable": "Medium (recoverable disruption)",
+    "minor": "Low (minor change)",
+}
+
+
+def closed(**fields):
+    return {
+        "type": "object",
+        "properties": fields,
+        "additionalProperties": False,
+        "required": list(fields),
+    }
+
+
+def sequence(item, count):
+    return {"type": "array", "items": item, "maxItems": count}
+
+
+def choice(values):
+    return {"type": "string", "enum": list(values)}
+
+
+AREA = choice(AREAS)
+LEVEL = choice(("low", "medium", "high"))
+TEXT = {"type": "string", "minLength": 1, "maxLength": 500}
+FINDING = closed(
+    severity=choice(SEVERITIES),
+    area=AREA,
+    path={"type": "string", "minLength": 1, "maxLength": 512},
+    side=choice(("new", "old")),
+    line={"type": "integer", "minimum": 1},
+    origin=choice(("introduced", "exposed")),
+    scenario=TEXT,
+    evidence=TEXT,
+    impact=TEXT,
+    fix=TEXT,
+    test=TEXT,
+)
+
+
+def _answer(previous_count):
+    if not 0 <= previous_count <= MAX_PREVIOUS:
+        raise ReviewError("Invalid previous finding count")
+    prior = closed(
+        id={"type": "integer", "minimum": 1, "maximum": max(1, previous_count)},
+        status=choice(("resolved", "open", "unverified")),
+        finding={"type": "integer", "minimum": 0, "maximum": 5},
+        evidence=TEXT,
+    )
+    return closed(
+        findings=sequence(FINDING, 5),
+        questions=sequence(closed(area=AREA, question=TEXT), 3),
+        checked=sequence(closed(area=AREA, evidence=TEXT), len(AREAS)),
+        risk_basis=choice(RISK),
+        blast_radius=LEVEL,
+        scope=TEXT,
+        follow_up={**sequence(prior, previous_count), "minItems": previous_count},
+    )
+
+
+def review_schema(available_files, previous_count):
+    answer = _answer(previous_count)
+    if not available_files:
+        return answer
+    paths = sequence(choice(available_files), 3)
+    return {"type": "object", "anyOf": [answer, closed(read={**paths, "minItems": 1})]}
+
+
+def _matches(value, field):
+    """Check the fixed answer shape even on providers without structured output."""
+    match field["type"]:
+        case "object":
+            fields = field["properties"]
+            return (
+                isinstance(value, dict)
+                and value.keys() == fields.keys()
+                and all(_matches(value[k], spec) for k, spec in fields.items())
+            )
+        case "array":
+            return (
+                isinstance(value, list)
+                and field.get("minItems", 0) <= len(value) <= field["maxItems"]
+                and all(_matches(item, field["items"]) for item in value)
+            )
+        case "integer":
+            return type(value) is int and field["minimum"] <= value <= field.get("maximum", value)
+        case "string":
+            if not isinstance(value, str):
+                return False
+            if "enum" in field:
+                return value in field["enum"]
+            return field["minLength"] <= len(value) <= field["maxLength"]
+    return False
+
+
+def validate(result, context, previous):
+    if not _matches(result, _answer(len(previous))):
+        raise ReviewError("Invalid review fields")
+    findings = result["findings"]
+    areas = [row["area"] for row in result["checked"]]
+    if not (areas or findings or result["questions"]) or len(areas) != len(set(areas)):
+        raise ReviewError("Missing or duplicate review coverage")
+    for item in findings:
+        if (item["side"], item["line"]) not in context.lines.get(item["path"], set()):
+            raise ReviewError("Finding lacks a valid changed line")
+    notes = result["follow_up"]
+    if sorted(row["id"] for row in notes) != list(range(1, len(previous) + 1)):
+        raise ReviewError("Missing or unexpected previous finding")
+    for row in notes:
+        index = row["finding"]
+        if (row["status"] == "open") != bool(index) or index > len(findings):
+            raise ReviewError("Invalid follow-up reference")
+    if len(findings) + sum(r["status"] == "unverified" for r in notes) > MAX_PREVIOUS:
+        raise ReviewError("Too many unresolved findings for a reliable recheck")

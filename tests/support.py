@@ -31,6 +31,7 @@ DISPATCH = (
 CLAIM = "https://relay.example/claim"
 PROVIDER = "https://model.example/v1"
 FINDING = {
+    "area": "correctness",
     "path": "src/total.py",
     "line": 2,
     "side": "new",
@@ -42,7 +43,17 @@ FINDING = {
     "fix": "Subtract the refund.",
     "test": "Assert the balance is 75.",
 }
-CLEAN = {"findings": [], "questions": [], "checked": "Refund sign and amount.", "follow_up": ""}
+CLEAN = {
+    "findings": [],
+    "questions": [],
+    "checked": [{"area": "correctness", "evidence": "Refund sign and amount."}],
+    "risk_basis": "money",
+    "blast_radius": "medium",
+    "scope": "Refund arithmetic affects all buyers requesting a refund.",
+    "follow_up": [],
+}
+FIXED = {"id": 1, "status": "resolved", "finding": 0, "evidence": "Refund subtraction restored."}
+QUESTION = {"area": "release", "question": "Is the previous payment worker still deployed?"}
 
 
 def event(kind="issue_comment"):

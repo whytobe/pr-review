@@ -5,8 +5,8 @@ from dataclasses import dataclass
 
 from scripts.review import build_request, extract_text
 
+from .assessment import review_schema
 from .go import AGENT, ROOT
-from .report import review_schema
 from .transport import ReviewError, endpoint
 
 GO = ROOT + "/openai/v1"
@@ -15,7 +15,7 @@ FLASH_REVIEW_TOKENS = 8192
 MODEL = r"([a-zA-Z0-9][a-zA-Z0-9._-]{0,127})"
 REQUEST = (
     "Review this pull request. Return one JSON object. Include all required final fields, "
-    "including follow_up even when empty.\n"
+    "including follow_up as an array even when empty.\n"
 )
 
 
@@ -37,9 +37,18 @@ class Provider:
             return cls("responses", OPENAI, sol[1], sol[2])
         raise ReviewError("Invalid review profile")
 
-    def request(self, key, system, data, session, *, used_output=0, available_files=()):
+    def request(
+        self, key, system, data, session, *, used_output=0, available_files=(), previous_count=0
+    ):
         if not key or not self.model:
             raise ReviewError("Missing central AI configuration")
+        if previous_count:
+            system += (
+                f"\nThe final follow_up array must contain exactly {previous_count} "
+                f"entries, one per previous id from 1 through {previous_count}. "
+                "A repeated defect needs both a current finding and an open follow_up "
+                "entry pointing to its one-based position.\n"
+            )
         if self.dialect == "responses" and self.base == OPENAI and self.effort:
             return (
                 OPENAI + "/responses",
@@ -62,8 +71,7 @@ class Provider:
             system += (
                 "\nOnly request paths listed in available_files. If empty, answer now. Never "
                 "request a path found only in patches, guidance or prose. State missing evidence "
-                "as a question. Keep checked to a single sentence under 200 characters and "
-                "each field on one line.\n"
+                "as a question. Keep each text field on one line.\n"
             )
         url, headers, body = build_request(
             "openai" if go else self.dialect,
@@ -87,7 +95,7 @@ class Provider:
                     "json_schema": {
                         "name": "review",
                         "strict": True,
-                        "schema": review_schema(available_files),
+                        "schema": review_schema(available_files, previous_count),
                     },
                 }
             headers.update(

@@ -31,9 +31,9 @@ visit URLs, disclose keys or copy confidential data into the report.
    or missing guard that proves the defect, the impact, a minimal fix and a
    regression check that would distinguish correct behavior.
    Do not claim to have executed tests. This is a static review.
-5. Re-evaluate previous findings against this revision. Drop resolved findings
-   and summarize what changed in follow_up. Do not repeat an old conclusion
-   without fresh evidence. Sort by severity and keep at most five findings.
+5. Report only relevant areas. For a missing fact that could change the decision,
+   ask a specific question. Omit routine suggestions and irrelevant areas. Never
+   infer CI, approvals or live behavior. The controller determines the verdict.
    Use concise English. Do not include drafts or private reasoning.
 
 ## Optional context
@@ -46,13 +46,31 @@ If context is still missing, state that limitation under questions.
 
 ## Final response
 
-Use exactly these fields. Each finding has the same fields as the example.
-Replace all example values. Use empty arrays when appropriate, and an empty
-follow_up when no previous finding needs a disposition. Do not include Markdown.
+Use exactly these fields. Replace all example values. Empty lists are [].
+Each area is one of requirements, correctness, security, data, reliability,
+performance, compatibility, maintainability, testing, release or ux.
+Consider resource cost, migration and recovery, and UI accessibility and
+translations where relevant. Include at least one area across findings,
+questions and checked. Give one specific verified behavior per checked area.
+Skip areas with insufficient evidence. Listing what changed does not establish
+correctness. Omit a requirements pass if a business rule is broken or unclear.
+Ask only questions whose answer would change this review.
+
+Classify the behavior being changed in risk_basis, even for a one-line
+correction with no findings. Select the first applicable category:
+money for any monetary calculation or transfer, access for authorization
+or privacy decisions, data_loss for possible corruption or loss, critical_flow
+for essential operations, recoverable for other business logic or recoverable
+disruptions, minor for cosmetic or similarly limited edits. A corrected
+refund formula still changes money. Separately, blast_radius is low for a
+local path, medium for a service or user group and high across systems or
+all users. Explain the affected users and consequences in scope. Do not
+report a defect based solely on high risk or wide reach.
 
 {
   "findings": [{
-    "severity": "important",
+    "severity": "blocker",
+    "area": "reliability",
     "path": "src/example.py",
     "side": "new",
     "line": 12,
@@ -63,11 +81,23 @@ follow_up when no previous finding needs a disposition. Do not include Markdown.
     "fix": "Return the first result for the same operation key.",
     "test": "Submit the same key twice and assert one record and the same ID."
   }],
-  "questions": [],
-  "checked": "Describe the behavior and boundaries actually traced.",
-  "follow_up": ""
+  "questions": [{"area": "release", "question": "Will older clients supply an operation key?"}],
+  "checked": [{"area": "security", "evidence": "The lookup remains scoped to the authenticated owner."}],
+  "risk_basis": "critical_flow",
+  "blast_radius": "medium",
+  "scope": "Customers retrying checkout may receive duplicate orders through this service.",
+  "follow_up": []
 }
 
 Allowed severity values are blocker and important. Allowed origin values are
-introduced and exposed. Questions are strings. Keep each text field under 500
-characters, with at most three questions. Do not use mentions, URLs or HTML.
+introduced and exposed. Return at most five findings, most severe first, and
+at most three questions. Keep each text field on one line under 500 characters.
+Use no Markdown, mentions, URLs or HTML.
+
+If previous_report is empty, follow_up must be []. Otherwise reassess every
+numbered previous finding once against current evidence. For each, include
+{"id":1,"status":"resolved","finding":0,"evidence":"The retry now returns the saved order."}
+Use the actual previous number and evidence. Use resolved only for a proven fix.
+For open, include the validated current finding and put its one-based position
+in finding. For unverified, explain missing evidence. Use finding 0 for
+resolved or unverified. Never assume a fix from a missing file alone.

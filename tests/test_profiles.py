@@ -10,7 +10,7 @@ from pilot.providers import GO, OPENAI, Provider
 from pilot.transport import RequestError, ReviewError
 from pilot.worker import run
 
-from .support import CLEAN, FINDING, PilotCase, completion
+from .support import CLEAN, FINDING, FIXED, PilotCase, completion
 
 FLASH = "go/deepseek-v4.1-flash"
 SOL = "openai/gpt-6.2-sol/high"
@@ -69,10 +69,10 @@ class Profiles(PilotCase):
         final["usage"] = {"prompt_tokens": 320, "completion_tokens": 150}
         with patch(
             "pilot.model.send",
-            side_effect=[read, final, completion(CLEAN)],
+            side_effect=[read, final, completion(dict(CLEAN, follow_up=[FIXED]))],
         ) as send:
             self.review_profile(FLASH, usage)
-            self.assertIn("Changes recommended", self.review)
+            self.assertIn("🔴 BLOCK · Fix before merge", self.review)
             self.assertIn("Already reviewed", self.review_profile(FLASH))
             self.review_profile("go/muse-ember-1.1")
             self.assertIn("No findings", self.review)
@@ -176,6 +176,28 @@ class Profiles(PilotCase):
                 self.review_profile(FLASH)
             self.assertEqual(send.call_count, 1)
             self.assertIn("Review incomplete", self.review)
+
+    def test_flash_requires_one_disposition_per_previous_item_in_both_turns(self):
+        with patch(
+            "pilot.model.send", return_value=completion(dict(CLEAN, findings=[FINDING]))
+        ) as send:
+            self.review_profile(FLASH)
+            initial = send.call_args.args[3]["response_format"]["json_schema"]["schema"]["anyOf"][0]
+        self.pr["head"]["sha"] = "7" * 40
+        read = completion({"read": ["rules.md"]})
+        read["usage"] = {"prompt_tokens": 50, "completion_tokens": 100}
+        final = completion(dict(CLEAN, follow_up=[FIXED]))
+        with patch("pilot.model.send", side_effect=[read, final]) as send:
+            self.review_profile(FLASH)
+        for call in send.call_args_list:
+            body = call.args[3]
+            schema = body["response_format"]["json_schema"]["schema"]
+            answer = schema["anyOf"][0] if "anyOf" in schema else schema
+            notes = answer["properties"]["follow_up"]
+            self.assertEqual((notes["minItems"], notes["maxItems"]), (1, 1))
+            self.assertEqual(notes["items"]["properties"]["id"]["maximum"], 1)
+            self.assertIn("exactly 1", body["messages"][0]["content"])
+        self.assertEqual(initial["properties"]["follow_up"]["maxItems"], 0)
 
     def test_responses_api_keeps_effort_separate_and_does_not_store_input(self):
         usage = Usage()

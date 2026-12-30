@@ -19,6 +19,50 @@ and output. Each `@context path` line advertises one exact text file, up to ten.
 Changed files use the PR blob. Other context comes from literal base tree paths
 without following symlinks. No shell, arbitrary path or URL tool is available.
 
+## Read the decision
+
+The worker validates the response, computes counts and chooses the first
+applicable recommendation. A successful job can publish a red review.
+
+| Recommendation | What it means | Next step |
+| --- | --- | --- |
+| ⚪ INCOMPLETE | Missing or invalid evidence, partial input or a failed request. No result counts. | Review manually or request another pass after recovery. |
+| 🔴 BLOCK | At least one credible material defect at a changed line. | Fix the cause and check the proposed regression case. |
+| 🟡 CAUTION | A warning, open question or previously reported defect still awaiting verification. | Resolve the question, correct the issue or explicitly accept the trade-off. |
+| 🟢 PASS | No actionable defects, unanswered questions or unverified prior findings in the reviewed scope. | Check CI and human approvals on the same revision. |
+
+Each `important` finding counts as one warning. Questions stay separate from
+defects. No request means no assessment. After a push, an old comment may
+remain visible. The heading shows the reviewed head's short SHA. Compare the
+full head and base in the footer with the intended revisions and request a
+new review when they differ.
+
+Risk estimates the consequences of a mistake. The worker maps the reported
+behavior to high for money, access, data loss or critical flows, medium for
+recoverable disruptions and low for minor edits. A correct change to payout
+arithmetic can pass with high risk. Blast radius independently estimates
+reach from a local path (low) to one service or group (medium) to multiple
+systems or all users (high). Both estimates depend on the model's reading
+of the change. Neither estimate overrides a finding.
+
+Expand **Review by area** to see the evidence. Review areas cover requirements,
+correctness, security and privacy, data integrity, reliability, performance
+and cost, compatibility, maintainability, tests, release and operations, and
+UX and accessibility. Omitted areas have no assessment. In each row the
+strongest signal wins, from a blocker to a warning, an unanswered question
+or a specific observation. With open concerns, a partial observation about
+requirements or correctness is labeled **Checked only**. The table summarizes
+the findings above it. Static inspection cannot establish live CI results.
+
+**Previous findings** compares each earlier defect with current evidence.
+Resolved means the reviewer identified a fix. Still open points to a current
+finding. Unverified explains the gap and carries the item forward. A failed
+run preserves earlier items for the next attempt. The worker extracts the
+App's own headings and scenario summaries, including older comments, keeping
+up to ten items within the existing 5,000-character input budget. Incomplete
+dispositions and invalid references fail the review. The report uses the
+same request and optional context round as before.
+
 ## Operator setup
 
 Keep the App disabled or the allowlist empty through setup. Obtain each owner's
@@ -165,7 +209,7 @@ legacy automatic caller separately.
   has a 120-second HTTP timeout. No retries or fallback. Set provider spending
   caps. Filters cannot detect every secret or prevent all model mistakes.
 - Missing patches, unsupported binary changes, provider errors and invalid
-  findings fail the job. The worker posts **Review incomplete** when still
+  findings fail the job. The worker posts **⚪ INCOMPLETE** when still
   authorized and current. A stale request or outage can leave an old comment.
 - Check App deliveries, then the private Actions queue and worker log. HTTP 202
   means dispatched, 204 ignored or duplicate, 401 invalid authentication.
