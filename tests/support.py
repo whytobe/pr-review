@@ -252,6 +252,9 @@ class PilotCase(unittest.TestCase):
             status, out = (502, None) if self.fail_dispatch else (204, None)
         elif url == CLAIM:
             self.assertEqual((method, auth), ("POST", "Bearer " + self.config["CLAIM_SECRET"]))
+            self.assertEqual(
+                req.get_header("User-agent"), "whytobe-pr-review/1.0 (GitHub Actions controller)"
+            )
             status, raw = self.post("/claim", req.data, HTTP_AUTHORIZATION=auth)
             out = json.loads(raw) if raw else None
         elif url in (PROVIDER + "/messages", PROVIDER + "/chat/completions"):
