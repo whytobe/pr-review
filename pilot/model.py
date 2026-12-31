@@ -5,6 +5,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+from .assessment import selection_paths
 from .citations import index_patches, resolve
 from .context import HEAD_TEXT_LIMIT, MAX_CONTEXT, MAX_READS, RULES
 from .go import confirm_go
@@ -12,6 +13,7 @@ from .providers import Provider
 from .transport import ReviewError, send
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "prompts" / "pilot.md"
+SELECTION_SAMPLE_CHARS = 8000
 
 
 @dataclass
@@ -25,6 +27,7 @@ class Usage:
     metered: int = 0
     allowance_usd: float = 0
     diagnostic: str = ""
+    phase: str = ""
 
     def record(self, response, fmt):
         usage = response.get("usage") if isinstance(response, dict) else None
@@ -81,20 +84,48 @@ def unique_fields(pairs):
     return result
 
 
-def predict(data, provider, key, session, usage):
+def selection_input(context, pr, available):
+    """Sample only for file selection. The verdict always gets the original full patches."""
+    share = SELECTION_SAMPLE_CHARS // len(context.patches)
+    gap = "\n…\n"
+    half = (share - len(gap)) // 2
+    changes = []
+    for item in context.patches:
+        patch = item["patch"]
+        truncated = len(patch) > share
+        changes.append(
+            {
+                "path": item["path"],
+                "sample": patch[:half] + gap + patch[-half:] if truncated else patch,
+                "truncated": truncated,
+            }
+        )
+    return {
+        "title": pr["title"],
+        "description_excerpt": (pr["body"] or "")[:1200],
+        "changes": changes,
+        "candidates": [
+            {"id": i, "path": path, "revision": "head" if path in context.blobs else "base"}
+            for i, path in enumerate(available, 1)
+        ],
+    }
+
+
+def predict(data, provider, key, session, usage, selection_count=0):
     # A context request has nonzero output. Never give it a second full allowance
     # when the provider omits usage or supplies an invalid count.
     used_output = 0 if not usage.calls else (usage.outputs or None)
-    data["output_tokens_remaining"] = provider.output_limit(used_output)
+    limit = provider.output_limit(used_output, selection_count)
+    data["output_tokens_remaining"] = limit
     url, headers, body = provider.request(
         key,
-        TEMPLATE.read_text(encoding="utf-8"),
+        "" if selection_count else TEMPLATE.read_text(encoding="utf-8"),
         json.dumps(data, ensure_ascii=False, separators=(",", ":")),
         session,
-        change_count=data["change_count"],
+        change_count=0 if selection_count else data["change_count"],
         used_output=used_output,
-        available_files=data["available_files"],
-        previous_count=len(data["previous_report"].splitlines()),
+        selection_count=selection_count,
+        previous_count=0 if selection_count else len(data["previous_report"].splitlines()),
     )
     usage.calls += 1
     response = send("POST", url, headers, body, timeout=120, limit=512_000)
@@ -105,6 +136,10 @@ def predict(data, provider, key, session, usage):
         raise ReviewError("Invalid model response") from exc
     if not isinstance(result, dict):
         raise ReviewError("Expected a structured review")
+    if provider.flash and (
+        usage.reported != usage.calls or not 0 < usage.outputs - used_output <= limit
+    ):
+        raise ReviewError("Flash output budget unknown or exhausted")
     return result
 
 
@@ -133,21 +168,35 @@ def analyze(context, pr, previous, config, check_access, usage):
         },
     }
 
-    def request_review():
+    def request_review(payload, selection_count=0):
+        if provider.flash:
+            usage.phase = "selection" if selection_count else "verdict"
         key = config["REVIEW_API_KEY"]
         if provider.dialect == "go":
             confirm_go(provider.model, key, session)
         check_access()
-        return predict(data, provider, key, session, usage)
+        return predict(payload, provider, key, session, usage, selection_count)
 
-    result = request_review()
-    if set(result) == {"read"}:
-        # Do not fetch any more PR content when no validated second call is possible.
-        provider.output_limit(usage.outputs or None)
+    if provider.flash:
+        if available:
+            request = selection_input(context, pr, available)
+            request["context_budget"] = data["context_budget"]
+            selection = request_review(request, len(available))
+            paths = selection_paths(selection, available)
+            if paths:
+                usage.phase = "context"
+                data["files"] = context.read(paths)
+    else:
+        result = request_review(data)
+        if set(result) != {"read"}:
+            return resolve(result, locations)
         data["files"] = context.read(result["read"])
+
+    # A selector may request zero files. It can never supply the verdict.
+    if available:
         data["available_files"] = []
         data["context_budget"] = {"files": 0, "bytes": 0, "per_changed_file": 0}
-        result = request_review()
-        if set(result) == {"read"}:
-            raise ReviewError("No context rounds remain")
+    result = request_review(data)
+    if set(result) == {"read"}:
+        raise ReviewError("No context rounds remain")
     return resolve(result, locations)
