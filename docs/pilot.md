@@ -57,7 +57,7 @@ entire review. The comment shows a fixed reason or HTTP status, never raw
 provider output. The worker never retries by itself.
 
 The first request shows the remaining file, byte and completion budgets.
-The model can request one set of up to three paths. Complete additions and
+The model can request one set of up to three files. Complete additions and
 modified files whose full contents already match the Git blob ID are excluded
 from the choices. Base-only files declared with `@context` must fit in full.
 The controller divides the remaining 48,000-byte allowance between requested
@@ -73,8 +73,9 @@ excerpts separately. They cannot establish the absence of code elsewhere.
 Only added and removed lines in the selected patches can support a finding.
 The worker assigns consecutive integer IDs in patch order, starting at one.
 An addition like `[42]+return total` has change ID 42. Context lines, file
-excerpts, previous findings and omitted files receive no IDs. Both turns use
-the same ID map. IDs have no meaning outside the current review.
+excerpts, previous findings and omitted files receive no change IDs. Only
+the review uses this map. File selection uses a separate list of candidate
+IDs. Neither map has meaning outside the current review.
 
 The worker uses spare space in the 96,000-character patch budget to mark
 each changed row. When a whole patch fits only without markers, its metadata
@@ -113,8 +114,8 @@ finding. Unverified explains the gap and carries the item forward. A failed
 run preserves earlier items for the next attempt. The worker extracts the
 App's own headings and scenario summaries, including older comments, keeping
 up to ten items within the existing 5,000-character input budget. Incomplete
-dispositions and invalid references fail the review. The report uses the
-same request and optional context round as before.
+dispositions and invalid references fail the review. Only the verdict can
+resolve earlier findings.
 
 ## Operator setup
 
@@ -165,22 +166,28 @@ configuration. Request a new review to use the latest settings.
 | `openai/gpt-6.2-sol/high` | `OPENAI_API_KEY` | [OpenAI Responses](https://developers.openai.com/api/docs/guides/reasoning) with high reasoning effort and `store: false` |
 
 Use the provider's exact model ID. The Go client sends its own user agent
-and a fresh session ID per review, shared by both calls. For Go's
-`deepseek-v4.1-flash`, the client requests
-[low reasoning effort](https://api-docs.deepseek.com/guides/thinking_mode/)
-on the first call, even when no files are available to request. It disables
-thinking only on the second call after a validated context request. Both
-calls share 8,192 completion tokens, including reasoning.
-One response can use more than 4,096. When Flash asks for context, the client
-subtracts its reported completion tokens before the second generation. Missing,
-invalid or exhausted usage stops the review. For example, 1,414 tokens used
-on the first call leave 6,778. A length stop or a one-character coverage
-description cannot produce a successful review. Flash also requests a JSON
-schema with a bounded integer change ID and the advertised paths as the only
-context choices. Without available paths or after the first read, the schema
-permits only a final report. The worker
-independently verifies every path, blob, changed line and report field even if the
-provider ignores the schema. Other Go models keep their defaults.
+and a fresh session ID per review, shared by both calls. Only Go's
+`deepseek-v4.1-flash` uses separate file selection and verdict schemas.
+Both calls [disable thinking](https://api-docs.deepseek.com/guides/thinking_mode/)
+and share 8,192 completion tokens.
+
+1. **Select files.** With any eligible paths, Flash receives the title, the
+   first 1,200 description characters, paths, budgets and at most 8,000
+   characters sampled across patches. Long samples keep both ends. It gets
+   256 output tokens to return zero to three distinct candidate IDs. The
+   worker maps them to the original eligible paths and validates every read.
+   An empty selection skips retrieval. A duplicate, invalid ID, early verdict
+   or failed read stops the review. A sample can miss evidence in the middle
+   of a patch, so a reviewer may still need to ask for a missing definition.
+2. **Review.** Flash receives the complete selected patches, guidance,
+   previous findings and any requested context. Only a final report with
+   validated change IDs is allowed. The worker deducts actual selection
+   usage, leaving at least 7,936 tokens. With no eligible paths, the worker
+   skips selection and sends a single 8,192-token request.
+
+Missing, invalid or over-budget token counts and length stops fail the review.
+The worker independently verifies every path, blob, changed line and report
+field even if the provider ignores the schema. Other Go models keep their defaults.
 For OpenAI the last segment sets reasoning effort separately. Verify account credits and support
 for the chosen effort with synthetic data before routing private changes.
 An available model ID alone does not establish usable quota. Check the
@@ -259,9 +266,10 @@ legacy automatic caller separately.
   older pending runs for the same PR. Active runs continue.
 - Model input includes title, up to 8,000 description and 5,000 previous comment
   characters, 12,000 guidance bytes, paths and 96,000 patch characters across
-  at most 100 files. One optional second call resends input with up to three
-  advertised files totaling 48,000 bytes. Go Flash shares 8,192 output tokens
-  across the two calls. Other profiles allow 4,096 per call. Each generation
+  at most 100 files. Supplemental context is limited to three advertised files
+  totaling 48,000 bytes. Go Flash sends the full review once, optionally after
+  the selection call. Other profiles allow 4,096 tokens per call and can
+  resend input once with requested context. Each generation
   has a 120-second HTTP timeout. No retries or fallback. Set provider spending
   caps. Filters cannot detect every secret or prevent all model mistakes.
 - See [review coverage](#review-coverage) for mixed changes. Provider errors,
@@ -274,6 +282,7 @@ legacy automatic caller separately.
   resolve enrollment or queue delays and request a fresh review.
 - For a failed review, look for `Review diagnostic` in that private job's log.
   It records the stage, a safe reason, attempted calls and input counts.
+  For Flash, `selection` and `verdict` distinguish the two model operations.
   For an invalid citation it includes the finding's position and one of
   `missing_id`, `invalid_id_type`, `id_out_of_range` or `supplied_coordinates`.
   It stores no proposed ID, paths, source, provider text or reasoning. These

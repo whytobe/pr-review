@@ -205,28 +205,58 @@ class ContractTests(PilotCase):
 
     def test_flash_chat_completions_request_and_response(self):
         provider = Provider.select({"REVIEW_PROFILE": FLASH})
-        *_, body = provider.request("fake", "system", "{}", "session", change_count=2)
-        checked = TypeAdapter(CompletionCreateParamsNonStreaming).validate_python(body)
-        self.assertEqual(checked["reasoning_effort"], "low")
-        self.assertEqual(checked["max_tokens"], 8192)
-        self.assertNotIn("thinking", body)
-        *_, remaining = provider.request(
-            "fake", "system", "{}", "session", change_count=2, used_output=1414
-        )
-        # DeepSeek's extension is an extra_body field, outside the OpenAI TypedDict.
-        # https://api-docs.deepseek.com/guides/thinking_mode/
-        self.assertEqual(remaining.pop("thinking"), {"type": "disabled"})
-        self.assertNotIn("reasoning_effort", remaining)
-        budgeted = TypeAdapter(CompletionCreateParamsNonStreaming).validate_python(remaining)
-        self.assertEqual(budgeted["max_tokens"], 6778)
+        for params, maximum in [
+            ({}, 8192),
+            ({"selection_count": 2}, 256),
+            ({"used_output": 256}, 7936),
+        ]:
+            *_, body = provider.request("fake", "system", "{}", "session", change_count=2, **params)
+            # DeepSeek's extension is an extra_body field, outside the OpenAI TypedDict.
+            # https://api-docs.deepseek.com/guides/thinking_mode/
+            self.assertEqual(body.pop("thinking"), {"type": "disabled"})
+            self.assertNotIn("reasoning_effort", body)
+            checked = TypeAdapter(CompletionCreateParamsNonStreaming).validate_python(body)
+            self.assertEqual(checked["max_tokens"], maximum)
         validated = ChatCompletion.model_validate(completion(CLEAN)).model_dump(mode="json")
         self.assertEqual(json.loads(provider.text(validated)), CLEAN)
 
-    def test_flash_context_is_limited_to_the_current_literal_path_list(self):
+    def test_flash_selection_only_accepts_bounded_numeric_ids(self):
         provider = Provider.select({"REVIEW_PROFILE": FLASH})
-        for paths in ([], ["policy.md", "src/total.py"]):
+        for count in (1, 2, 17, 110):
             *_, body = provider.request(
-                "fake", "system", "{}", "session", change_count=2, available_files=paths
+                "fake",
+                "secret report template",
+                "{}",
+                "session",
+                change_count=0,
+                selection_count=count,
+            )
+            self.assertNotIn("secret report template", str(body))
+            checked = TypeAdapter(CompletionCreateParamsNonStreaming).validate_python(body)
+            schema = checked["response_format"]["json_schema"]["schema"]
+            Draft202012Validator.check_schema(schema)
+            self.assertNotIn("uniqueItems", schema["properties"]["read"])
+            validator = Draft202012Validator(schema)
+            validator.validate({"read": []})
+            validator.validate({"read": [count]})
+            validator.validate({"read": list(range(1, min(3, count) + 1))})
+            for bad in (
+                CLEAN,
+                {},
+                {"read": [False]},
+                {"read": ["rules.md"]},
+                {"read": [0]},
+                {"read": [count + 1]},
+                {"read": [1, 2, 3, 4]},
+                dict(CLEAN, read=[]),
+            ):
+                self.assertFalse(validator.is_valid(bad))
+
+    def test_flash_verdict_never_allows_a_read(self):
+        provider = Provider.select({"REVIEW_PROFILE": FLASH})
+        for used in (0, 18):
+            *_, body = provider.request(
+                "fake", "system", "{}", "session", change_count=2, used_output=used
             )
             checked = TypeAdapter(CompletionCreateParamsNonStreaming).validate_python(body)
             schema = checked["response_format"]["json_schema"]["schema"]
@@ -243,15 +273,15 @@ class ContractTests(PilotCase):
                 "{}",
                 "session",
                 change_count=2,
-                available_files=paths,
+                used_output=used,
                 previous_count=1,
             )
             recheck = Draft202012Validator(repeat["response_format"]["json_schema"]["schema"])
             recheck.validate(dict(CLEAN, follow_up=[FIXED]))
             self.assertFalse(recheck.is_valid(CLEAN))
             self.assertFalse(recheck.is_valid(dict(CLEAN, follow_up=[dict(FIXED, id=2)])))
-            self.assertEqual(validator.is_valid({"read": ["policy.md"]}), bool(paths))
             for bad in [
+                {"read": [1]},
                 {"read": ["secret.txt"]},
                 {"read": []},
                 {"read": ["policy.md"] * 4},

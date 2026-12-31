@@ -121,6 +121,8 @@ def run(ticket, env, usage=None):
         if len(body) > 65_000:
             raise ReviewError("Review comment too large")
     except (ReviewError, KeyError, TypeError, ValueError, AttributeError, RecursionError) as exc:
+        if stage == "model" and usage.phase:
+            stage = usage.phase
         usage.diagnostic = failure_diagnostic(exc, stage, usage.calls, context)
         ensure_current(github, ticket, pr)
         publish(

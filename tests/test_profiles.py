@@ -2,10 +2,12 @@
 
 import json
 from copy import deepcopy
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID
 
-from pilot.model import Usage
+from pilot.assessment import selection_paths
+from pilot.model import Usage, selection_input
 from pilot.providers import GO, OPENAI, Provider
 from pilot.transport import RequestError, ReviewError
 from pilot.worker import run
@@ -14,6 +16,17 @@ from .support import CLEAN, FINDING, FIXED, PilotCase, completion
 
 FLASH = "go/deepseek-v4.1-flash"
 SOL = "openai/gpt-6.2-sol/high"
+
+
+def metered(answer, tokens=10, *, inputs=100, reason=None):
+    return dict(
+        completion(answer, reason=reason),
+        usage={"prompt_tokens": inputs, "completion_tokens": tokens},
+    )
+
+
+def payload(call):
+    return json.loads(call.args[3]["messages"][1]["content"].split("\n", 1)[1])
 
 
 def response(answer):
@@ -63,10 +76,8 @@ class Profiles(PilotCase):
 
     def test_go_session_per_review_and_profile_cache(self):
         usage = Usage()
-        read = completion({"read": ["rules.md"]})
-        read["usage"] = {"prompt_tokens": 140, "completion_tokens": 1414}
-        final = completion(dict(CLEAN, findings=[FINDING]))
-        final["usage"] = {"prompt_tokens": 320, "completion_tokens": 150}
+        read = metered({"read": [1]}, 14, inputs=140)
+        final = metered(dict(CLEAN, findings=[FINDING]), 150, inputs=320)
         with patch(
             "pilot.model.send",
             side_effect=[read, final, completion(dict(CLEAN, follow_up=[FIXED]))],
@@ -77,13 +88,13 @@ class Profiles(PilotCase):
             self.review_profile("go/muse-ember-1.1")
             self.assertIn("No findings", self.review)
         self.assertEqual(
-            (usage.calls, usage.reported, usage.inputs, usage.outputs), (2, 2, 460, 1564)
+            (usage.calls, usage.reported, usage.inputs, usage.outputs), (2, 2, 460, 164)
         )
         sessions = []
         for call, model, limit in zip(
             send.call_args_list,
             ["deepseek-v4.1-flash", "deepseek-v4.1-flash", "muse-ember-1.1"],
-            [8192, 6778, 4096],
+            [256, 8178, 4096],
             strict=True,
         ):
             method, url, headers, body = call.args
@@ -92,28 +103,40 @@ class Profiles(PilotCase):
             self.assertIn("whytobe-pr-review", headers["User-Agent"])
             sessions.append(UUID(headers["x-opencode-session"]))
             self.assertEqual(body["model"], model)
-            self.assertIn("follow_up", body["messages"][1]["content"].splitlines()[0])
+            self.assertEqual(
+                "follow_up" in body["messages"][1]["content"].splitlines()[0], limit != 256
+            )
             self.assertEqual(body["max_tokens"], limit)
-            data = json.loads(body["messages"][1]["content"].split("\n", 1)[1])
+            data = payload(call)
             self.assertEqual(data["output_tokens_remaining"], limit)
-            self.assertEqual(data["context_budget"]["files"], 0 if limit == 6778 else 2)
+            self.assertEqual(data["context_budget"]["files"], 0 if limit == 8178 else 2)
             if model == "deepseek-v4.1-flash":
-                if limit == 8192:
-                    self.assertEqual(body["reasoning_effort"], "low")
-                    self.assertNotIn("thinking", body)
-                else:
-                    self.assertNotIn("reasoning_effort", body)
-                    self.assertEqual(body["thinking"], {"type": "disabled"})
+                self.assertNotIn("reasoning_effort", body)
+                self.assertEqual(body["thinking"], {"type": "disabled"})
                 self.assertEqual(body["response_format"]["type"], "json_schema")
                 contract = body["response_format"]["json_schema"]
                 self.assertIs(contract["strict"], True)
                 schema = contract["schema"]
                 if len(sessions) == 1:
-                    _, read = schema["anyOf"]
+                    self.assertEqual(schema["required"], ["read"])
+                    self.assertEqual(contract["name"], "selection")
+                    self.assertNotIn("follow_up", body["messages"][0]["content"])
+                    self.assertNotIn("patches", data)
+                    self.assertNotIn("previous_report", data)
+                    self.assertNotIn("repository_guidance", data)
                     self.assertEqual(
-                        read["properties"]["read"]["items"]["enum"], ["rules.md", "src/total.py"]
+                        data["candidates"],
+                        [
+                            {"id": 1, "path": "rules.md", "revision": "base"},
+                            {"id": 2, "path": "src/total.py", "revision": "head"},
+                        ],
                     )
                 else:
+                    self.assertEqual(contract["name"], "review")
+                    self.assertEqual(data["available_files"], [])
+                    self.assertEqual(data["files"]["rules.md"]["text"], "Refunds reduce the total.")
+                    self.assertIn("[2]+    return price + refund", data["patches"][0]["patch"])
+                    self.assertIn("Check refund signs.", data["repository_guidance"])
                     self.assertNotIn("anyOf", schema)
                     self.assertEqual(set(schema["required"]), set(CLEAN))
             else:
@@ -126,8 +149,8 @@ class Profiles(PilotCase):
         self.assertEqual([UUID(c.args[2]) for c in self.guard.call_args_list], sessions)
 
     def test_flash_never_spends_an_unknown_or_exhausted_remainder(self):
-        for count in (None, False, "42", 0, -1, 8192, 9000):
-            read = completion({"read": ["rules.md"]})
+        for count in (None, False, "42", 0, -1, 257, 8192, 9000):
+            read = completion({"read": [1]})
             if count is not None:
                 read["usage"] = {"prompt_tokens": 100, "completion_tokens": count}
             with (
@@ -140,6 +163,166 @@ class Profiles(PilotCase):
                 fetch.assert_not_called()
                 send.assert_called_once()
                 self.assertIn("Review incomplete", self.review)
+
+    def test_empty_selection_reserves_the_verdict_without_reading(self):
+        usage = Usage()
+        with (
+            patch(
+                "pilot.model.send", side_effect=[metered({"read": []}, 256), metered(CLEAN, 7936)]
+            ) as send,
+            patch("pilot.context.Context.read") as fetch,
+        ):
+            self.review_profile(FLASH, usage)
+        fetch.assert_not_called()
+        self.assertEqual(usage.outputs, 8192)
+        self.assertEqual(send.call_count, 2)
+        self.assertEqual(self.guard.call_count, 2)
+        result = payload(send.call_args)
+        self.assertEqual(send.call_args.args[3]["max_tokens"], 7936)
+        self.assertNotIn("files", result)
+        self.assertEqual(result["context_budget"]["files"], 0)
+        self.assertIn("🟢 PASS", self.review)
+
+    def test_no_candidates_goes_directly_to_a_single_verdict(self):
+        self.pr.update(additions=1, deletions=0)
+        self.files[0].update(status="added", deletions=0, patch="@@ -0,0 +1 @@\n+enabled = True")
+        with (
+            patch("pilot.context.instructions", return_value=("", [])),
+            patch("pilot.model.send", return_value=metered(CLEAN)) as send,
+            patch("pilot.context.Context.read") as fetch,
+        ):
+            self.review_profile(FLASH)
+        send.assert_called_once()
+        fetch.assert_not_called()
+        body = send.call_args.args[3]
+        self.assertEqual(body["max_tokens"], 8192)
+        self.assertEqual(body["thinking"], {"type": "disabled"})
+        self.assertEqual(body["response_format"]["json_schema"]["name"], "review")
+        self.assertEqual(payload(send.call_args)["available_files"], [])
+        self.assertIn("🟢 PASS", self.review)
+
+    def test_selection_sample_is_bounded_separately_from_the_verdict(self):
+        paths = [f"src/{i}.py" for i in range(100)]
+        raw = "-start\n+" + "a" * 900 + "\n+end"
+        context = SimpleNamespace(blobs=paths, patches=[{"path": p, "patch": raw} for p in paths])
+        data = selection_input(context, dict(self.pr, body="x" * 9000), paths)
+        self.assertEqual(len(data["description_excerpt"]), 1200)
+        self.assertEqual(len(data["changes"]), 100)
+        self.assertLessEqual(sum(len(c["sample"]) for c in data["changes"]), 8000)
+        for change in data["changes"]:
+            self.assertTrue(change["truncated"])
+            self.assertTrue(change["sample"].startswith("-start"))
+            self.assertTrue(change["sample"].endswith("+end"))
+        self.assertTrue(all(p["patch"] == raw for p in context.patches))
+        self.assertEqual(
+            selection_paths({"read": [100, 1, 80]}, paths), [paths[99], paths[0], paths[79]]
+        )
+        for ids in ([1, 2, 3, 4], [100, 100], [101], [-1], ["1"], [None]):
+            with self.subTest(ids=ids), self.assertRaisesRegex(ReviewError, "Invalid context"):
+                selection_paths({"read": ids}, paths)
+
+    def test_flash_reports_verdict_failures_without_a_third_attempt(self):
+        for response in (
+            metered(CLEAN, 7937),
+            metered(CLEAN, 7936, reason="length"),
+            completion(CLEAN),
+            metered({"read": []}),
+        ):
+            usage = Usage()
+            with (
+                self.subTest(response=response),
+                patch(
+                    "pilot.model.send", side_effect=[metered({"read": []}, 256), response]
+                ) as send,
+                self.assertRaises(ReviewError),
+            ):
+                self.review_profile(FLASH, usage)
+            self.assertIn('"stage": "verdict"', usage.diagnostic)
+            self.assertEqual(send.call_count, 2)
+            self.assertIn("Review incomplete", self.review)
+            self.assertNotIn("🟢 PASS", self.review)
+
+    def test_large_mixed_change_keeps_every_reviewable_line_for_the_verdict(self):
+        # A short selection is never the evidence for a review, even when it requests nothing.
+        for i in range(13):
+            count = 29 if i < 6 else 28
+            rows = [
+                sign + value * 88 for sign, value in (("-", "a"), ("+", "b")) for _ in range(count)
+            ]
+            self.files.insert(
+                0,
+                dict(
+                    self.files[-1],
+                    filename=f"labels/{i}.txt",
+                    additions=count,
+                    deletions=count,
+                    patch=f"@@ -10,{count} +10,{count} @@\n" + "\n".join(rows),
+                ),
+            )
+        for i in range(8):
+            self.files.append(
+                {"filename": f"image{i}.png", "additions": 0, "deletions": 0, "status": "modified"}
+            )
+        self.pr.update(changed_files=22, additions=371, deletions=371)
+        final = dict(CLEAN, findings=[dict(FINDING, change_id=742)])
+        with patch(
+            "pilot.model.send", side_effect=[metered({"read": []}, 7), metered(final)]
+        ) as send:
+            self.review_profile(FLASH)
+        first, last = map(payload, send.call_args_list)
+        self.assertEqual(len(first["candidates"]), 15)
+        self.assertLessEqual(sum(len(c["sample"]) for c in first["changes"]), 8000)
+        self.assertGreater(sum(len(p["patch"]) for p in last["patches"]), 66000)
+        self.assertEqual((last["change_count"], last["omitted_file_count"]), (742, 8))
+        self.assertIn("[742]+    return price + refund", last["patches"][-1]["patch"])
+        self.assertIn("🔴 BLOCK", self.review)
+        self.assertIn("src/total.py:2 (new)", self.review)
+        self.assertIn("14 of 22", self.review)
+
+    def test_revoked_access_after_empty_selection_blocks_verdict_and_publication(self):
+        def revoke(*args, **kwargs):
+            self.actor["permission"] = "read"
+            return metered({"read": []})
+
+        with patch("pilot.model.send", side_effect=revoke) as send, self.assertRaises(ReviewError):
+            self.review_profile(FLASH)
+        send.assert_called_once()
+        self.assertEqual(self.writes, [])
+
+    def test_only_flash_can_select_and_only_before_the_verdict(self):
+        for profile, used in [(SOL, 0), ("go/muse-ember-1.1", 0), (FLASH, 1)]:
+            provider = Provider.select({"REVIEW_PROFILE": profile})
+            with self.subTest(profile=profile), self.assertRaisesRegex(ReviewError, "No context"):
+                provider.request(
+                    "sample",
+                    "template",
+                    "{}",
+                    "test",
+                    change_count=1,
+                    selection_count=1,
+                    used_output=used,
+                )
+        for invalid in [None, -1, 257, False, 3.5]:
+            with (
+                self.subTest(invalid=invalid),
+                self.assertRaisesRegex(ReviewError, "output budget"),
+            ):
+                Provider.select({"REVIEW_PROFILE": FLASH}).output_limit(invalid)
+
+    def test_selection_that_cannot_be_read_never_falls_back_to_partial_evidence(self):
+        usage = Usage()
+        with (
+            patch("pilot.model.send", return_value=metered({"read": [2]})) as send,
+            patch(
+                "pilot.context.Context.read", side_effect=ReviewError("Missing declared context")
+            ) as fetch,
+            self.assertRaisesRegex(ReviewError, "Missing declared"),
+        ):
+            self.review_profile(FLASH, usage)
+        fetch.assert_called_once_with(["src/total.py"])
+        send.assert_called_once()
+        self.assertIn('"stage": "context"', usage.diagnostic)
+        self.assertIn("Review incomplete", self.review)
 
     def test_flash_only_tuning_and_truncation(self):
         for provider in (
@@ -162,27 +345,45 @@ class Profiles(PilotCase):
     def test_flash_schema_never_replaces_local_checks(self):
         for invalid in [
             {"read": ["not-advertised"]},
+            {"read": ["rules.md"]},
+            {"read": [True]},
+            {"read": [1, 1]},
+            {"read": [1.0]},
+            {"read": [0]},
+            {"read": [3]},
+            {"read": [], "verdict": "pass"},
+            '{"read":[1],"read":[]}',
+            CLEAN,
+        ]:
+            usage = Usage()
+            with (
+                self.subTest(invalid=invalid),
+                patch("pilot.model.send", return_value=metered(invalid)) as send,
+                patch("pilot.context.Context.read") as fetch,
+            ):
+                with self.assertRaises(ReviewError):
+                    self.review_profile(FLASH, usage)
+                fetch.assert_not_called()
+                send.assert_called_once()
+                self.assertIn('"stage": "selection"', usage.diagnostic)
+                self.assertIn("Review incomplete", self.review)
+        for invalid in [
+            {"read": [1]},
             {**CLEAN, "findings": [dict(FINDING, line=999)]},
             {**CLEAN, "checked": "<!-- misleading -->"},
             {"findings": [], "checked": "all good"},
         ]:
-            with patch("pilot.model.send", return_value=completion(invalid)) as send:
+            with patch(
+                "pilot.model.send", side_effect=[metered({"read": [1]}), metered(invalid)]
+            ) as send:
                 with self.assertRaises(ReviewError):
                     self.review_profile(FLASH)
-                send.assert_called_once()
+                self.assertEqual(send.call_count, 2)
                 self.assertIn("Review incomplete", self.review)
-        read = completion({"read": ["rules.md"]})
-        read["usage"] = {"prompt_tokens": 30, "completion_tokens": 45}
-        with patch("pilot.model.send", return_value=read) as send:
-            with self.assertRaises(ReviewError):
-                self.review_profile(FLASH)
-            self.assertEqual(send.call_count, 2)
-            self.assertIn("Review incomplete", self.review)
 
     def test_enforcement_before_model_and_before_extra_context(self):
         self.guard.side_effect = [ReviewError("Denied"), None, ReviewError("Denied")]
-        read = completion({"read": ["rules.md"]})
-        read["usage"] = {"prompt_tokens": 100, "completion_tokens": 31}
+        read = metered({"read": [1]}, 31)
         with patch("pilot.model.send", return_value=read) as send:
             with self.assertRaisesRegex(ReviewError, "Denied"):
                 self.review_profile(FLASH)
@@ -192,29 +393,30 @@ class Profiles(PilotCase):
             self.assertEqual(send.call_count, 1)
             self.assertIn("Review incomplete", self.review)
 
-    def test_flash_requires_one_disposition_per_previous_item_in_both_turns(self):
+    def test_flash_requires_one_disposition_per_previous_item_in_the_verdict(self):
         with patch(
-            "pilot.model.send", return_value=completion(dict(CLEAN, findings=[FINDING]))
+            "pilot.model.send",
+            side_effect=[metered({"read": []}), metered(dict(CLEAN, findings=[FINDING]))],
         ) as send:
             self.review_profile(FLASH)
-            initial = send.call_args.args[3]["response_format"]["json_schema"]["schema"]["anyOf"][0]
+            initial = send.call_args.args[3]["response_format"]["json_schema"]["schema"]
         self.pr["head"]["sha"] = "7" * 40
-        read = completion({"read": ["rules.md"]})
-        read["usage"] = {"prompt_tokens": 50, "completion_tokens": 100}
-        final = completion(dict(CLEAN, follow_up=[FIXED]))
+        read = metered({"read": [1]})
+        final = metered(dict(CLEAN, follow_up=[FIXED]))
         with patch("pilot.model.send", side_effect=[read, final]) as send:
             self.review_profile(FLASH)
-        for call in send.call_args_list:
-            body = call.args[3]
-            schema = body["response_format"]["json_schema"]["schema"]
-            answer = schema["anyOf"][0] if "anyOf" in schema else schema
-            fields = answer["properties"]["findings"]["items"]["properties"]
-            self.assertEqual(fields["change_id"], {"type": "integer", "minimum": 1, "maximum": 2})
-            self.assertTrue({"path", "side", "line"}.isdisjoint(fields))
-            notes = answer["properties"]["follow_up"]
-            self.assertEqual((notes["minItems"], notes["maxItems"]), (1, 1))
-            self.assertEqual(notes["items"]["properties"]["id"]["maximum"], 1)
-            self.assertIn("exactly 1", body["messages"][0]["content"])
+        selector, verdict = send.call_args_list
+        self.assertNotIn("follow_up", json.dumps(selector.args[3]))
+        self.assertTrue(payload(verdict)["previous_report"])
+        body = verdict.args[3]
+        answer = body["response_format"]["json_schema"]["schema"]
+        fields = answer["properties"]["findings"]["items"]["properties"]
+        self.assertEqual(fields["change_id"], {"type": "integer", "minimum": 1, "maximum": 2})
+        self.assertTrue({"path", "side", "line"}.isdisjoint(fields))
+        notes = answer["properties"]["follow_up"]
+        self.assertEqual((notes["minItems"], notes["maxItems"]), (1, 1))
+        self.assertEqual(notes["items"]["properties"]["id"]["maximum"], 1)
+        self.assertIn("exactly 1", body["messages"][0]["content"])
         self.assertEqual(initial["properties"]["follow_up"]["maxItems"], 0)
 
     def test_responses_api_keeps_effort_separate_and_does_not_store_input(self):

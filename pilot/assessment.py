@@ -61,7 +61,7 @@ FINDING_FIELDS = {
 }
 
 
-def _answer(previous_count, change_count=None):
+def review_schema(previous_count, change_count=None):
     if not 0 <= previous_count <= MAX_PREVIOUS:
         raise ReviewError("Invalid previous finding count")
     if change_count is None:
@@ -96,12 +96,20 @@ def _answer(previous_count, change_count=None):
     )
 
 
-def review_schema(available_files, previous_count, change_count):
-    answer = _answer(previous_count, change_count)
-    if not available_files:
-        return answer
-    paths = sequence(choice(available_files), MAX_READS)
-    return {"type": "object", "anyOf": [answer, closed(read={**paths, "minItems": 1})]}
+def selection_schema(count):
+    ids = sequence({"type": "integer", "minimum": 1, "maximum": count}, min(count, MAX_READS))
+    # Some Go backends reject uniqueItems. Enforce uniqueness in selection_paths.
+    return closed(read=ids)
+
+
+def selection_paths(result, available):
+    """Keep the trusted path mapping local, even if the provider ignores the schema."""
+    if not _matches(result, selection_schema(len(available))):
+        raise ReviewError("Invalid context request")
+    ids = result["read"]
+    if len(ids) != len(set(ids)):
+        raise ReviewError("Invalid context request")
+    return [available[i - 1] for i in ids]
 
 
 def _matches(value, field):
@@ -132,7 +140,7 @@ def _matches(value, field):
 
 
 def validate(result, context, previous):
-    if not _matches(result, _answer(len(previous))):
+    if not _matches(result, review_schema(len(previous))):
         raise ReviewError("Invalid review fields")
     findings = result["findings"]
     areas = [row["area"] for row in result["checked"]]
