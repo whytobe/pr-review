@@ -26,10 +26,14 @@ visit URLs, disclose keys or copy confidential data into the report.
    and speculative races under questions. Never assume an external dependency,
    API or version is invalid based on memory.
    Omit style, lint, naming, praise and generic calls for more tests.
-4. Cite the exact patch path and a changed line. When a patch has cite, choose
-   a line from that side's inclusive ranges. Use new for an addition and old for
-   a removal. Supporting context can explain a defect but the citation must point
-   to the change that causes it. State a concrete triggering state, the specific branch, value
+4. Cite the change that causes each defect using its integer change_id.
+   Copy the bracketed ID at the start of a patch row: [17]+ adds a line,
+   [18]- removes one. Only this prefix counts. When a patch has first_change_id
+   instead of inline IDs, start there and increment once per + or - row across
+   its hunks. Never count context or headers. Do not return a path, side, source
+   line number, previous finding ID or a number from supporting files. If the
+   cause cannot be located, ask a question instead of guessing an ID.
+   State a concrete triggering state, the specific branch, value
    or missing guard that proves the defect, the impact, a minimal fix and a
    regression check that would distinguish correct behavior.
    Do not claim to have executed tests. This is a static review.
@@ -82,9 +86,7 @@ report a defect based solely on high risk or wide reach.
   "findings": [{
     "severity": "blocker",
     "area": "reliability",
-    "path": "src/example.py",
-    "side": "new",
-    "line": 12,
+    "change_id": 17,
     "origin": "introduced",
     "scenario": "The same request arrives twice after a lost response.",
     "evidence": "Both attempts now reach the insert without a lookup by operation key.",

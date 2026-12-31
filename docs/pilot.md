@@ -67,8 +67,28 @@ of the changed hunk boundaries. It merges overlaps and narrows the windows
 to fit, including range headers in the UTF-8 byte count. If even a complete
 window cannot fit, the run is incomplete. The comment identifies supplemental
 excerpts separately. They cannot establish the absence of code elsewhere.
-Only changed lines in the original patch can support a finding. Compact line
-ranges use spare diff space to help the model cite the correct side and line.
+
+### Finding locations
+
+Only added and removed lines in the selected patches can support a finding.
+The worker assigns consecutive integer IDs in patch order, starting at one.
+An addition like `[42]+return total` has change ID 42. Context lines, file
+excerpts, previous findings and omitted files receive no IDs. Both turns use
+the same ID map. IDs have no meaning outside the current review.
+
+The worker uses spare space in the 96,000-character patch budget to mark
+each changed row. When a whole patch fits only without markers, its metadata
+gives the first change ID. Count only added and removed rows from that ID,
+continuing across hunks. No source line is cut to make room for a marker.
+
+The model returns one `change_id` per finding. The worker resolves the path,
+side and line and verifies them against the original diff before rendering
+the familiar file and line reference. An invalid ID or model-supplied
+coordinates invalidate the entire review, including otherwise valid findings.
+An in-range ID confirms a real changed line. Reviewers should still check
+that the cited line supports the reported impact.
+
+### Risk and coverage by area
 
 Risk estimates the consequences of a mistake. The worker maps the reported
 behavior to high for money, access, data loss or critical flows, medium for
@@ -148,14 +168,17 @@ Use the provider's exact model ID. The Go client sends its own user agent
 and a fresh session ID per review, shared by both calls. For Go's
 `deepseek-v4.1-flash`, the client requests
 [low reasoning effort](https://api-docs.deepseek.com/guides/thinking_mode/)
-and shares 8,192 completion tokens across the entire review, including reasoning.
+on the first call, even when no files are available to request. It disables
+thinking only on the second call after a validated context request. Both
+calls share 8,192 completion tokens, including reasoning.
 One response can use more than 4,096. When Flash asks for context, the client
 subtracts its reported completion tokens before the second generation. Missing,
 invalid or exhausted usage stops the review. For example, 1,414 tokens used
 on the first call leave 6,778. A length stop or a one-character coverage
 description cannot produce a successful review. Flash also requests a JSON
-schema with the advertised paths as the only context choices. Without available
-paths or after the first read, the schema permits only a final report. The worker
+schema with a bounded integer change ID and the advertised paths as the only
+context choices. Without available paths or after the first read, the schema
+permits only a final report. The worker
 independently verifies every path, blob, changed line and report field even if the
 provider ignores the schema. Other Go models keep their defaults.
 For OpenAI the last segment sets reasoning effort separately. Verify account credits and support
@@ -249,6 +272,12 @@ legacy automatic caller separately.
   means dispatched, 204 ignored or duplicate, 401 invalid authentication.
   Redeliver a 502 dispatch failure. For a 410 claim (expired, disabled or used),
   resolve enrollment or queue delays and request a fresh review.
+- For a failed review, look for `Review diagnostic` in that private job's log.
+  It records the stage, a safe reason, attempted calls and input counts.
+  For an invalid citation it includes the finding's position and one of
+  `missing_id`, `invalid_id_type`, `id_out_of_range` or `supplied_coordinates`.
+  It stores no proposed ID, paths, source, provider text or reasoning. These
+  details stay out of the comment. Existing log access and retention apply.
 - To disable, remove enrollment at the relay and controller and cancel already claimed jobs. For emergency
   shutdown suspend the installation and revoke credentials.
 

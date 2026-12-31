@@ -98,8 +98,12 @@ class Profiles(PilotCase):
             self.assertEqual(data["output_tokens_remaining"], limit)
             self.assertEqual(data["context_budget"]["files"], 0 if limit == 6778 else 2)
             if model == "deepseek-v4.1-flash":
-                self.assertEqual(body["reasoning_effort"], "low")
-                self.assertNotIn("thinking", body)
+                if limit == 8192:
+                    self.assertEqual(body["reasoning_effort"], "low")
+                    self.assertNotIn("thinking", body)
+                else:
+                    self.assertNotIn("reasoning_effort", body)
+                    self.assertEqual(body["thinking"], {"type": "disabled"})
                 self.assertEqual(body["response_format"]["type"], "json_schema")
                 contract = body["response_format"]["json_schema"]
                 self.assertIs(contract["strict"], True)
@@ -142,8 +146,9 @@ class Profiles(PilotCase):
             Provider.select({"REVIEW_PROFILE": "go/deepseek-v4.1-flash-preview"}),
             Provider("openai", "https://example.invalid", "deepseek-v4.1-flash"),
         ):
-            body = provider.request("sample", "policy", "{}", "test")[2]
+            body = provider.request("sample", "policy", "{}", "test", change_count=2)[2]
             self.assertNotIn("reasoning_effort", body)
+            self.assertNotIn("thinking", body)
             self.assertEqual(body["max_tokens"], 4096)
             self.assertNotIn("response_format", body)
         truncated = completion(CLEAN, reason="length")
@@ -203,6 +208,9 @@ class Profiles(PilotCase):
             body = call.args[3]
             schema = body["response_format"]["json_schema"]["schema"]
             answer = schema["anyOf"][0] if "anyOf" in schema else schema
+            fields = answer["properties"]["findings"]["items"]["properties"]
+            self.assertEqual(fields["change_id"], {"type": "integer", "minimum": 1, "maximum": 2})
+            self.assertTrue({"path", "side", "line"}.isdisjoint(fields))
             notes = answer["properties"]["follow_up"]
             self.assertEqual((notes["minItems"], notes["maxItems"]), (1, 1))
             self.assertEqual(notes["items"]["properties"]["id"]["maximum"], 1)

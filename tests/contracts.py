@@ -205,11 +205,18 @@ class ContractTests(PilotCase):
 
     def test_flash_chat_completions_request_and_response(self):
         provider = Provider.select({"REVIEW_PROFILE": FLASH})
-        *_, body = provider.request("fake", "system", "{}", "session")
+        *_, body = provider.request("fake", "system", "{}", "session", change_count=2)
         checked = TypeAdapter(CompletionCreateParamsNonStreaming).validate_python(body)
         self.assertEqual(checked["reasoning_effort"], "low")
         self.assertEqual(checked["max_tokens"], 8192)
-        *_, remaining = provider.request("fake", "system", "{}", "session", used_output=1414)
+        self.assertNotIn("thinking", body)
+        *_, remaining = provider.request(
+            "fake", "system", "{}", "session", change_count=2, used_output=1414
+        )
+        # DeepSeek's extension is an extra_body field, outside the OpenAI TypedDict.
+        # https://api-docs.deepseek.com/guides/thinking_mode/
+        self.assertEqual(remaining.pop("thinking"), {"type": "disabled"})
+        self.assertNotIn("reasoning_effort", remaining)
         budgeted = TypeAdapter(CompletionCreateParamsNonStreaming).validate_python(remaining)
         self.assertEqual(budgeted["max_tokens"], 6778)
         validated = ChatCompletion.model_validate(completion(CLEAN)).model_dump(mode="json")
@@ -218,17 +225,26 @@ class ContractTests(PilotCase):
     def test_flash_context_is_limited_to_the_current_literal_path_list(self):
         provider = Provider.select({"REVIEW_PROFILE": FLASH})
         for paths in ([], ["policy.md", "src/total.py"]):
-            *_, body = provider.request("fake", "system", "{}", "session", available_files=paths)
+            *_, body = provider.request(
+                "fake", "system", "{}", "session", change_count=2, available_files=paths
+            )
             checked = TypeAdapter(CompletionCreateParamsNonStreaming).validate_python(body)
             schema = checked["response_format"]["json_schema"]["schema"]
             Draft202012Validator.check_schema(schema)
             validator = Draft202012Validator(schema)
             validator.validate(CLEAN)
             validator.validate(dict(CLEAN, findings=[FINDING]))
+            validator.validate(dict(CLEAN, findings=[dict(FINDING, change_id=1)]))
             validator.validate(dict(CLEAN, questions=[QUESTION]))
             self.assertFalse(validator.is_valid(dict(CLEAN, follow_up=[FIXED])))
             *_, repeat = provider.request(
-                "fake", "system", "{}", "session", available_files=paths, previous_count=1
+                "fake",
+                "system",
+                "{}",
+                "session",
+                change_count=2,
+                available_files=paths,
+                previous_count=1,
             )
             recheck = Draft202012Validator(repeat["response_format"]["json_schema"]["schema"])
             recheck.validate(dict(CLEAN, follow_up=[FIXED]))
@@ -242,6 +258,11 @@ class ContractTests(PilotCase):
                 dict(CLEAN, read=["policy.md"]),
                 dict(CLEAN, findings=[{}]),
                 dict(CLEAN, findings=[dict(FINDING, line=0)]),
+                dict(CLEAN, findings=[dict(FINDING, change_id=0)]),
+                dict(CLEAN, findings=[dict(FINDING, change_id=3)]),
+                dict(CLEAN, findings=[dict(FINDING, change_id=True)]),
+                dict(CLEAN, findings=[dict(FINDING, change_id="2")]),
+                dict(CLEAN, findings=[dict(FINDING, path="src/total.py", line=2, side="new")]),
                 dict(CLEAN, findings=[FINDING] * 6),
                 dict(CLEAN, checked=[dict(CLEAN["checked"][0], evidence="x" * 501)]),
                 dict(CLEAN, questions=[QUESTION] * 4),
@@ -255,7 +276,7 @@ class ContractTests(PilotCase):
 
     def test_responses_sdk_request_and_response(self):
         provider = Provider.select({"REVIEW_PROFILE": SOL})
-        *_, body = provider.request("fake", "system", "{}", "session")
+        *_, body = provider.request("fake", "system", "{}", "session", change_count=2)
         TypeAdapter(ResponseCreateParamsNonStreaming).validate_python(body)
         validated = Response.model_validate(response(CLEAN)).model_dump(mode="json")
         self.assertEqual(json.loads(provider.text(validated)), CLEAN)

@@ -5,7 +5,8 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from .context import DIFF_LIMIT, HEAD_TEXT_LIMIT, MAX_CONTEXT, MAX_READS, RULES
+from .citations import index_patches, resolve
+from .context import HEAD_TEXT_LIMIT, MAX_CONTEXT, MAX_READS, RULES
 from .go import confirm_go
 from .providers import Provider
 from .transport import ReviewError, send
@@ -23,6 +24,7 @@ class Usage:
     balance_usd: float = 0
     metered: int = 0
     allowance_usd: float = 0
+    diagnostic: str = ""
 
     def record(self, response, fmt):
         usage = response.get("usage") if isinstance(response, dict) else None
@@ -67,6 +69,8 @@ class Usage:
             result += f" Go balance cost for {self.billed} · USD {self.balance_usd:.8f}."
         if self.metered:
             result += f" Go allowance for {self.metered} · USD {self.allowance_usd:.8f}."
+        if self.diagnostic:
+            result += "\n" + self.diagnostic
         return result
 
 
@@ -75,33 +79,6 @@ def unique_fields(pairs):
     if len(result) != len(pairs):
         raise ReviewError("Ambiguous model response")
     return result
-
-
-def line_ranges(numbers):
-    ranges = []
-    for number in sorted(numbers):
-        if ranges and number == ranges[-1][1] + 1:
-            ranges[-1][1] = number
-        else:
-            ranges.append([number, number])
-    return ",".join(str(a) if a == b else f"{a}-{b}" for a, b in ranges)
-
-
-def annotated_patches(context):
-    """Use spare diff space to distinguish valid citations from nearby evidence."""
-    remaining = DIFF_LIMIT - sum(len(item["patch"]) for item in context.patches)
-    patches = []
-    for item in context.patches:
-        lines = context.lines[item["path"]]
-        cite = {
-            side: line_ranges(n for kind, n in lines if kind == side) for side in ("new", "old")
-        }
-        cost = len(json.dumps({"cite": cite}, separators=(",", ":")))
-        if cost <= remaining:
-            item = dict(item, cite=cite)
-            remaining -= cost
-        patches.append(item)
-    return patches
 
 
 def predict(data, provider, key, session, usage):
@@ -114,6 +91,7 @@ def predict(data, provider, key, session, usage):
         TEMPLATE.read_text(encoding="utf-8"),
         json.dumps(data, ensure_ascii=False, separators=(",", ":")),
         session,
+        change_count=data["change_count"],
         used_output=used_output,
         available_files=data["available_files"],
         previous_count=len(data["previous_report"].splitlines()),
@@ -136,13 +114,15 @@ def analyze(context, pr, previous, config, check_access, usage):
     provider = Provider.select(config)
     session = str(uuid.uuid4())
     body = pr["body"] or ""
+    patches, locations = index_patches(context)
     available = sorted((set(context.blobs) | set(context.declared)) - {RULES})
     data = {
         "title": pr["title"],
         "description": body[:8000],
         "description_truncated": len(body) > 8000,
         "repository_guidance": context.rules,
-        "patches": annotated_patches(context),
+        "patches": patches,
+        "change_count": len(locations),
         "omitted_file_count": len(getattr(context, "omitted", {})),
         "previous_report": previous[:5000],
         "available_files": available,
@@ -170,4 +150,4 @@ def analyze(context, pr, previous, config, check_access, usage):
         result = request_review()
         if set(result) == {"read"}:
             raise ReviewError("No context rounds remain")
-    return result
+    return resolve(result, locations)
