@@ -66,6 +66,7 @@ def review_schema(previous_count, change_count=None):
         raise ReviewError("Invalid previous finding count")
     if change_count is None:
         # Revalidate resolved locations independently before rendering.
+        checked = sequence(closed(area=AREA, evidence=TEXT), len(AREAS))
         finding = closed(
             **FINDING_FIELDS,
             path={"type": "string", "minLength": 1, "maxLength": 512},
@@ -75,6 +76,8 @@ def review_schema(previous_count, change_count=None):
     else:
         if change_count < 1:
             raise ReviewError("No complete text patches")
+        # The Flash wire format has one slot per area. Null means no positive evidence.
+        checked = closed(**{area: {"anyOf": [TEXT, {"type": "null"}]} for area in AREAS})
         finding = closed(
             **FINDING_FIELDS,
             change_id={"type": "integer", "minimum": 1, "maximum": change_count},
@@ -88,12 +91,21 @@ def review_schema(previous_count, change_count=None):
     return closed(
         findings=sequence(finding, MAX_FINDINGS),
         questions=sequence(closed(area=AREA, question=TEXT), 3),
-        checked=sequence(closed(area=AREA, evidence=TEXT), len(AREAS)),
+        checked=checked,
         risk_basis=choice(RISK),
         blast_radius=LEVEL,
         scope=TEXT,
         follow_up={**sequence(prior, previous_count), "minItems": previous_count},
     )
+
+
+def flash_coverage(result):
+    """Require all named slots. Leave the common evidence and verdict checks in force."""
+    slots = result.get("checked")
+    if not isinstance(slots, dict) or slots.keys() != AREAS.keys():
+        raise ReviewError("Invalid review area fields")
+    rows = [{"area": area, "evidence": slots[area]} for area in AREAS if slots[area] is not None]
+    return dict(result, checked=rows)
 
 
 def selection_schema(count):
@@ -144,8 +156,10 @@ def validate(result, context, previous):
         raise ReviewError("Invalid review fields")
     findings = result["findings"]
     areas = [row["area"] for row in result["checked"]]
-    if not (areas or findings or result["questions"]) or len(areas) != len(set(areas)):
-        raise ReviewError("Missing or duplicate review coverage")
+    if not (areas or findings or result["questions"]):
+        raise ReviewError("No findings, questions or verified areas")
+    if len(areas) != len(set(areas)):
+        raise ReviewError("Duplicate checked area")
     for item in findings:
         if (item["side"], item["line"]) not in context.lines.get(item["path"], set()):
             raise ReviewError("Finding lacks a valid changed line")
