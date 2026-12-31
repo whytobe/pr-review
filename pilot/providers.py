@@ -49,7 +49,16 @@ class Provider:
         raise ReviewError("Invalid review profile")
 
     def request(
-        self, key, system, data, session, *, used_output=0, available_files=(), previous_count=0
+        self,
+        key,
+        system,
+        data,
+        session,
+        *,
+        change_count,
+        used_output=0,
+        available_files=(),
+        previous_count=0,
     ):
         if not key or not self.model:
             raise ReviewError("Missing central AI configuration")
@@ -94,16 +103,19 @@ class Provider:
         )
         body.pop("chat_template_kwargs", None)
         if go:
-            # Either turn can need most of the budget for reasoning and final JSON.
             if self.flash:
                 body["max_tokens"] = self.output_limit(used_output)
-                body["reasoning_effort"] = "low"
+                # Only a confirmed context read can produce a second turn.
+                if used_output:
+                    body["thinking"] = {"type": "disabled"}
+                else:
+                    body["reasoning_effort"] = "low"
                 body["response_format"] = {
                     "type": "json_schema",
                     "json_schema": {
                         "name": "review",
                         "strict": True,
-                        "schema": review_schema(available_files, previous_count),
+                        "schema": review_schema(available_files, previous_count, change_count),
                     },
                 }
             headers.update(

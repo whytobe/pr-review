@@ -32,9 +32,7 @@ CLAIM = "https://relay.example/claim"
 PROVIDER = "https://model.example/v1"
 FINDING = {
     "area": "correctness",
-    "path": "src/total.py",
-    "line": 2,
-    "side": "new",
+    "change_id": 2,
     "severity": "blocker",
     "scenario": "A refund of 25 on a total of 100 is added.",
     "evidence": "The return expression adds the refund to the price.",

@@ -9,7 +9,12 @@ from pilot.report import report
 from pilot.transport import NoRedirect, ReviewError, endpoint, send
 from pilot.worker import publish, run
 
-from .support import CLEAN, FINDING, QUESTION, PilotCase, blob, completion
+from .support import CLEAN, QUESTION, PilotCase, blob, completion
+from .support import FINDING as WIRE_FINDING
+
+# The report receives a controller-resolved location, never the wire ID.
+FINDING = {key: value for key, value in WIRE_FINDING.items() if key != "change_id"}
+FINDING.update(path="src/total.py", side="new", line=2)
 
 
 class BoundsTests(PilotCase):

@@ -7,9 +7,10 @@ import sys
 from pathlib import Path
 
 from .access import Ticket, verify_request
+from .citations import CitationError
 from .context import Context
 from .model import TEMPLATE, Usage, analyze
-from .report import MARKER, coverage, incomplete, previous_findings, report
+from .report import MARKER, coverage, incomplete, previous_findings, reason, report
 from .transport import GitHub, ReviewError
 
 
@@ -73,6 +74,20 @@ def review_comment(marker, summary, pr, coverage=None):
     )
 
 
+def failure_diagnostic(error, stage, calls, context):
+    """For private job logs only. Do not log model values, paths, PR data or raw errors."""
+    details = {
+        "stage": stage,
+        "reason": reason(error),
+        "calls": calls,
+        "reviewed_patches": len(context.lines) if context else 0,
+        "changed_lines": sum(map(len, context.lines.values())) if context else 0,
+    }
+    if isinstance(error, CitationError):
+        details.update(citation=error.kind, finding=error.position)
+    return "Review diagnostic " + json.dumps(details, sort_keys=True)
+
+
 def run(ticket, env, usage=None):
     if str(ticket.installation) != env["APP_INSTALLATION"] or not env["APP_SLUG"]:
         raise ReviewError("App installation mismatch")
@@ -85,23 +100,28 @@ def run(ticket, env, usage=None):
         return "Already reviewed this revision and configuration"
 
     previous = previous_findings(old["body"]) if old else []
+    usage = usage or Usage()
     context = None
+    stage = "context"
     try:
         context = Context(github, pr)
+        stage = "model"
         result = analyze(
             context,
             pr,
             "\n".join(f"{n}. {issue}" for n, issue in enumerate(previous, 1)),
             env,
             lambda: ensure_current(github, ticket, pr),
-            usage or Usage(),
+            usage,
         )
+        stage = "report"
         summary = report(result, context, previous)
         body = review_comment(success, summary, pr, coverage(context, complete=True))
         # Escaping untrusted fields can expand them far beyond the model's output.
         if len(body) > 65_000:
             raise ReviewError("Review comment too large")
     except (ReviewError, KeyError, TypeError, ValueError, AttributeError, RecursionError) as exc:
+        usage.diagnostic = failure_diagnostic(exc, stage, usage.calls, context)
         ensure_current(github, ticket, pr)
         publish(
             github,

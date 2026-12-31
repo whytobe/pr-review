@@ -18,6 +18,7 @@ AREAS = {
     "ux": "UX & accessibility",
 }
 MAX_PREVIOUS = 10
+MAX_FINDINGS = 5
 RISK = {
     "money": "High (money)",
     "access": "High (access control)",
@@ -48,32 +49,44 @@ def choice(values):
 AREA = choice(AREAS)
 LEVEL = choice(("low", "medium", "high"))
 TEXT = {"type": "string", "minLength": 1, "maxLength": 500}
-FINDING = closed(
-    severity=choice(SEVERITIES),
-    area=AREA,
-    path={"type": "string", "minLength": 1, "maxLength": 512},
-    side=choice(("new", "old")),
-    line={"type": "integer", "minimum": 1},
-    origin=choice(("introduced", "exposed")),
-    scenario=TEXT,
-    evidence=TEXT,
-    impact=TEXT,
-    fix=TEXT,
-    test=TEXT,
-)
+FINDING_FIELDS = {
+    "severity": choice(SEVERITIES),
+    "area": AREA,
+    "origin": choice(("introduced", "exposed")),
+    "scenario": TEXT,
+    "evidence": TEXT,
+    "impact": TEXT,
+    "fix": TEXT,
+    "test": TEXT,
+}
 
 
-def _answer(previous_count):
+def _answer(previous_count, change_count=None):
     if not 0 <= previous_count <= MAX_PREVIOUS:
         raise ReviewError("Invalid previous finding count")
+    if change_count is None:
+        # Revalidate resolved locations independently before rendering.
+        finding = closed(
+            **FINDING_FIELDS,
+            path={"type": "string", "minLength": 1, "maxLength": 512},
+            side=choice(("new", "old")),
+            line={"type": "integer", "minimum": 1},
+        )
+    else:
+        if change_count < 1:
+            raise ReviewError("No complete text patches")
+        finding = closed(
+            **FINDING_FIELDS,
+            change_id={"type": "integer", "minimum": 1, "maximum": change_count},
+        )
     prior = closed(
         id={"type": "integer", "minimum": 1, "maximum": max(1, previous_count)},
         status=choice(("resolved", "open", "unverified")),
-        finding={"type": "integer", "minimum": 0, "maximum": 5},
+        finding={"type": "integer", "minimum": 0, "maximum": MAX_FINDINGS},
         evidence=TEXT,
     )
     return closed(
-        findings=sequence(FINDING, 5),
+        findings=sequence(finding, MAX_FINDINGS),
         questions=sequence(closed(area=AREA, question=TEXT), 3),
         checked=sequence(closed(area=AREA, evidence=TEXT), len(AREAS)),
         risk_basis=choice(RISK),
@@ -83,8 +96,8 @@ def _answer(previous_count):
     )
 
 
-def review_schema(available_files, previous_count):
-    answer = _answer(previous_count)
+def review_schema(available_files, previous_count, change_count):
+    answer = _answer(previous_count, change_count)
     if not available_files:
         return answer
     paths = sequence(choice(available_files), MAX_READS)

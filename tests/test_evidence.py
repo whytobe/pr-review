@@ -5,7 +5,6 @@ import json
 from unittest.mock import patch
 
 from pilot.context import DIFF_LIMIT, HEAD_TEXT_LIMIT, MAX_CONTEXT, Context, excerpt
-from pilot.model import line_ranges
 from pilot.transport import GitHub, RequestError, ReviewError
 from pilot.worker import run
 
@@ -40,16 +39,17 @@ class EvidenceTests(PilotCase):
     def data(self, index=0):
         return json.loads(self.prompts[index]["messages"][1]["content"])
 
-    def test_anchor_hints_cover_changed_lines_only_and_never_displace_a_patch(self):
-        self.assertEqual(line_ranges([11, 4, 7, 3, 9, 10]), "3-4,7,9-11")
+    def test_change_ids_cover_changed_lines_only_and_never_displace_a_patch(self):
         self.files[0]["patch"] = "@@ -962,2 +962,2 @@\n same\n-old\n+new"
         self.run_worker()
-        self.assertEqual(self.data()["patches"][0]["cite"], {"old": "963", "new": "963"})
+        self.assertEqual(
+            self.data()["patches"][0]["patch"], "@@ -962,2 +962,2 @@\n same\n[1]-old\n[2]+new"
+        )
         self.pr["title"] += " large"
         original = self.files[0]["patch"]
         self.files[0]["patch"] = original + "x" * (DIFF_LIMIT - len(original))
         self.run_worker()
-        self.assertNotIn("cite", self.data(1)["patches"][0])
+        self.assertEqual(self.data(1)["patches"][0]["first_change_id"], 1)
         self.assertEqual(len(self.data(1)["patches"][0]["patch"]), DIFF_LIMIT)
 
     def test_mixed_missing_patch_lists_every_gap_and_never_passes(self):

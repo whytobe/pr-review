@@ -98,13 +98,11 @@ def instructions(base_files):
     return rules, paths
 
 
-def anchors(file):
-    """Only accept citations to changed lines. Validate counts to catch cut-off patches."""
-    lines = set()
-    additions = deletions = 0
+def changed_rows(patch):
+    """Yield patch offsets and original Git coordinates in diff order."""
     old = new = None
     remaining_old = remaining_new = 0
-    for line in file["patch"].split("\n"):
+    for offset, line in enumerate(patch.split("\n")):
         hunk = HUNK.match(line)
         if hunk:
             if remaining_old or remaining_new:
@@ -118,11 +116,9 @@ def anchors(file):
             raise ReviewError("Malformed patch")
         else:
             if line.startswith("+"):
-                additions += 1
-                lines.add(("new", new))
-            if line.startswith("-"):
-                deletions += 1
-                lines.add(("old", old))
+                yield offset, "new", new
+            elif line.startswith("-"):
+                yield offset, "old", old
             if line[0] != "+":
                 old += 1
                 remaining_old -= 1
@@ -131,11 +127,21 @@ def anchors(file):
                 remaining_new -= 1
             if min(remaining_old, remaining_new) < 0:
                 raise ReviewError("Invalid patch hunk")
-    if (
-        remaining_old
-        or remaining_new
-        or (additions, deletions) != (file["additions"], file["deletions"])
-    ):
+    if remaining_old or remaining_new:
+        raise ReviewError("Partial patch requires manual review")
+
+
+def anchors(file):
+    """Validate every file, even when it will not fit in the model input."""
+    lines = set()
+    additions = deletions = 0
+    for _, side, number in changed_rows(file["patch"]):
+        if number < 1 or (side, number) in lines:
+            raise ReviewError("Invalid patch hunk")
+        lines.add((side, number))
+        additions += side == "new"
+        deletions += side == "old"
+    if (additions, deletions) != (file["additions"], file["deletions"]):
         raise ReviewError("Partial patch requires manual review")
     return lines
 
