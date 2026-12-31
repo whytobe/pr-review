@@ -108,6 +108,15 @@ or a specific observation. With open concerns, a partial observation about
 requirements or correctness is labeled **Checked only**. The table summarizes
 the findings above it. Static inspection cannot establish live CI results.
 
+Flash receives one required field per area in `checked`. Each holds a single
+observation or `null`. The worker leaves null areas unassessed and never
+counts them as passes. A missing or unexpected key, repeated JSON field or
+invalid value stops the review. The other profiles retain their existing
+array of observations and reject duplicate areas. For every profile, a
+report needs at least one finding, question or verified observation. An
+empty report remains INCOMPLETE. The controller fills the example in the
+central template before it sends any PR data.
+
 **Previous findings** compares each earlier defect with current evidence.
 Resolved means the reviewer identified a fix. Still open points to a current
 finding. Unverified explains the gap and carries the item forward. A failed

@@ -95,7 +95,7 @@ report a defect based solely on high risk or wide reach.
     "test": "Submit the same key twice and assert one record and the same ID."
   }],
   "questions": [{"area": "release", "question": "Will older clients supply an operation key?"}],
-  "checked": [{"area": "security", "evidence": "The lookup remains scoped to the authenticated owner."}],
+  "checked": {{checked_example}},
   "risk_basis": "critical_flow",
   "blast_radius": "medium",
   "scope": "Customers retrying checkout may receive duplicate orders through this service.",

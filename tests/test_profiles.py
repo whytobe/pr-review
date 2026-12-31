@@ -6,16 +6,18 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID
 
-from pilot.assessment import selection_paths
-from pilot.model import Usage, selection_input
+from pilot.assessment import AREAS, selection_paths
+from pilot.model import Usage, review_instructions, selection_input
 from pilot.providers import GO, OPENAI, Provider
 from pilot.transport import RequestError, ReviewError
 from pilot.worker import run
 
-from .support import CLEAN, FINDING, FIXED, PilotCase, completion
+from .support import CLEAN, FINDING, FIXED, QUESTION, PilotCase, completion
 
 FLASH = "go/deepseek-v4.1-flash"
 SOL = "openai/gpt-6.2-sol/high"
+NO_CHECKS = dict.fromkeys(AREAS)
+FLASH_CLEAN = dict(CLEAN, checked=dict(NO_CHECKS, correctness="Refund sign and amount."))
 
 
 def metered(answer, tokens=10, *, inputs=100, reason=None):
@@ -77,7 +79,7 @@ class Profiles(PilotCase):
     def test_go_session_per_review_and_profile_cache(self):
         usage = Usage()
         read = metered({"read": [1]}, 14, inputs=140)
-        final = metered(dict(CLEAN, findings=[FINDING]), 150, inputs=320)
+        final = metered(dict(FLASH_CLEAN, findings=[FINDING]), 150, inputs=320)
         with patch(
             "pilot.model.send",
             side_effect=[read, final, completion(dict(CLEAN, follow_up=[FIXED]))],
@@ -168,7 +170,8 @@ class Profiles(PilotCase):
         usage = Usage()
         with (
             patch(
-                "pilot.model.send", side_effect=[metered({"read": []}, 256), metered(CLEAN, 7936)]
+                "pilot.model.send",
+                side_effect=[metered({"read": []}, 256), metered(FLASH_CLEAN, 7936)],
             ) as send,
             patch("pilot.context.Context.read") as fetch,
         ):
@@ -188,7 +191,7 @@ class Profiles(PilotCase):
         self.files[0].update(status="added", deletions=0, patch="@@ -0,0 +1 @@\n+enabled = True")
         with (
             patch("pilot.context.instructions", return_value=("", [])),
-            patch("pilot.model.send", return_value=metered(CLEAN)) as send,
+            patch("pilot.model.send", return_value=metered(FLASH_CLEAN)) as send,
             patch("pilot.context.Context.read") as fetch,
         ):
             self.review_profile(FLASH)
@@ -223,9 +226,9 @@ class Profiles(PilotCase):
 
     def test_flash_reports_verdict_failures_without_a_third_attempt(self):
         for response in (
-            metered(CLEAN, 7937),
-            metered(CLEAN, 7936, reason="length"),
-            completion(CLEAN),
+            metered(FLASH_CLEAN, 7937),
+            metered(FLASH_CLEAN, 7936, reason="length"),
+            completion(FLASH_CLEAN),
             metered({"read": []}),
         ):
             usage = Usage()
@@ -264,7 +267,7 @@ class Profiles(PilotCase):
                 {"filename": f"image{i}.png", "additions": 0, "deletions": 0, "status": "modified"}
             )
         self.pr.update(changed_files=22, additions=371, deletions=371)
-        final = dict(CLEAN, findings=[dict(FINDING, change_id=742)])
+        final = dict(FLASH_CLEAN, findings=[dict(FINDING, change_id=742)])
         with patch(
             "pilot.model.send", side_effect=[metered({"read": []}, 7), metered(final)]
         ) as send:
@@ -288,6 +291,76 @@ class Profiles(PilotCase):
             self.review_profile(FLASH)
         send.assert_called_once()
         self.assertEqual(self.writes, [])
+
+    def test_wire_examples_distinguish_flash_from_other_profiles(self):
+        for flash in (False, True):
+            text = review_instructions(flash)
+            self.assertNotIn("{{checked_example}}", text)
+            example = json.JSONDecoder().raw_decode(text[text.index('{\n  "findings"') :])[0]
+            if flash:
+                self.assertEqual(set(example["checked"]), set(AREAS))
+                self.assertEqual([k for k, v in example["checked"].items() if v], ["security"])
+            else:
+                self.assertEqual(example["checked"][0]["area"], "security")
+        with patch("pilot.model.TEMPLATE") as template:
+            for wrong in ("no example", "{{checked_example}}" * 2):
+                template.read_text.return_value = wrong
+                with self.assertRaisesRegex(ReviewError, "Invalid review template"):
+                    review_instructions(True)
+
+    def test_empty_broken_and_repeated_slots_fail_without_repair_or_retry(self):
+        duplicate = json.dumps(FLASH_CLEAN).replace(
+            '"security": null', '"security": "private-marker", "security": null'
+        )
+        for answer, reason in (
+            (dict(FLASH_CLEAN, checked=NO_CHECKS), "No findings, questions or verified areas"),
+            (duplicate, "Ambiguous model response"),
+            (dict(FLASH_CLEAN, checked={}), "Invalid review area fields"),
+            (dict(FLASH_CLEAN, checked=dict(NO_CHECKS, extra=None)), "Invalid review area fields"),
+            (CLEAN, "Invalid review area fields"),
+            (dict(FLASH_CLEAN, checked=dict(NO_CHECKS, security=False)), "Invalid review fields"),
+            (dict(FLASH_CLEAN, checked=dict(NO_CHECKS, testing="")), "Invalid review fields"),
+        ):
+            usage = Usage()
+            with (
+                self.subTest(reason=reason),
+                patch(
+                    "pilot.model.send", side_effect=[metered({"read": []}), metered(answer)]
+                ) as send,
+                self.assertRaisesRegex(ReviewError, reason),
+            ):
+                self.review_profile(FLASH, usage)
+            self.assertEqual(send.call_count, 2)
+            self.assertIn("⚪ INCOMPLETE", self.review)
+            self.assertIn(reason, usage.diagnostic)
+            self.assertNotIn("private-marker", self.review + usage.summary())
+            self.assertNotIn("🟢", self.review)
+
+    def test_null_slots_do_not_create_passes_or_hide_questions_and_findings(self):
+        for i, (details, expected) in enumerate(
+            (
+                ({"questions": [QUESTION]}, "🟡 CAUTION"),
+                ({"findings": [FINDING]}, "🔴 BLOCK"),
+            )
+        ):
+            self.pr["title"] += str(i)
+            result = dict(FLASH_CLEAN, checked=NO_CHECKS, **details)
+            with patch("pilot.model.send", side_effect=[metered({"read": []}), metered(result)]):
+                self.review_profile(FLASH)
+            self.assertIn(expected, self.review)
+            self.assertNotIn("🟢", self.review)
+            self.assertNotIn("| Maintainability |", self.review)
+
+    def test_other_profiles_still_reject_duplicate_areas(self):
+        with (
+            patch(
+                "pilot.model.send",
+                return_value=completion(dict(CLEAN, checked=CLEAN["checked"] * 2)),
+            ),
+            self.assertRaisesRegex(ReviewError, "Duplicate checked area"),
+        ):
+            self.review_profile("go/muse-ember-1.1")
+        self.assertIn("⚪ INCOMPLETE", self.review)
 
     def test_only_flash_can_select_and_only_before_the_verdict(self):
         for profile, used in [(SOL, 0), ("go/muse-ember-1.1", 0), (FLASH, 1)]:
@@ -369,7 +442,7 @@ class Profiles(PilotCase):
                 self.assertIn("Review incomplete", self.review)
         for invalid in [
             {"read": [1]},
-            {**CLEAN, "findings": [dict(FINDING, line=999)]},
+            {**FLASH_CLEAN, "findings": [dict(FINDING, line=999)]},
             {**CLEAN, "checked": "<!-- misleading -->"},
             {"findings": [], "checked": "all good"},
         ]:
@@ -396,13 +469,13 @@ class Profiles(PilotCase):
     def test_flash_requires_one_disposition_per_previous_item_in_the_verdict(self):
         with patch(
             "pilot.model.send",
-            side_effect=[metered({"read": []}), metered(dict(CLEAN, findings=[FINDING]))],
+            side_effect=[metered({"read": []}), metered(dict(FLASH_CLEAN, findings=[FINDING]))],
         ) as send:
             self.review_profile(FLASH)
             initial = send.call_args.args[3]["response_format"]["json_schema"]["schema"]
         self.pr["head"]["sha"] = "7" * 40
         read = metered({"read": [1]})
-        final = metered(dict(CLEAN, follow_up=[FIXED]))
+        final = metered(dict(FLASH_CLEAN, follow_up=[FIXED]))
         with patch("pilot.model.send", side_effect=[read, final]) as send:
             self.review_profile(FLASH)
         selector, verdict = send.call_args_list

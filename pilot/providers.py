@@ -107,7 +107,10 @@ class Provider:
         if self.flash and not selection_count:
             system += (
                 "\nThis is the final call. Return the final report now. No reads remain. "
-                "State missing evidence as a question. Keep each text field on one line.\n"
+                "In checked, supply every named key exactly once. Use one concrete observation "
+                "or null for each area. Null means unverified. If no behavior can be verified, "
+                "ask a specific material question under questions. Do not invent evidence. "
+                "Keep each text field on one line.\n"
             )
         if go:
             data = ("Select file IDs only.\n" if selection_count else REQUEST) + data

@@ -5,7 +5,7 @@ from io import StringIO
 from unittest.mock import patch
 
 from pilot.access import from_event
-from pilot.model import TEMPLATE
+from pilot.model import review_instructions
 from pilot.report import MARKER
 from pilot.transport import ReviewError
 from pilot.worker import main, run
@@ -78,7 +78,7 @@ class WorkerTests(PilotCase):
         )
         self.run_worker()
         prompt = self.prompts[0]
-        self.assertEqual(prompt["messages"][0]["content"], TEMPLATE.read_text())
+        self.assertEqual(prompt["messages"][0]["content"], review_instructions(False))
         data = json.loads(prompt["messages"][1]["content"])
         self.assertEqual(data["repository_guidance"], "Check refund signs.\n@context rules.md")
         self.assertNotIn(".github/ai-review.md", data["available_files"])
@@ -90,7 +90,7 @@ class WorkerTests(PilotCase):
     def test_absent_instructions_use_central_template(self):
         self.github["/git/trees/" + TREE]["tree"] = []
         self.run_worker(REVIEW_FORMAT="anthropic")
-        self.assertEqual(self.prompts[0]["system"], TEMPLATE.read_text())
+        self.assertEqual(self.prompts[0]["system"], review_instructions(False))
         self.assertIn("Central guidance", self.review)
         self.assertEqual(
             json.loads(self.prompts[0]["messages"][0]["content"])["repository_guidance"], ""

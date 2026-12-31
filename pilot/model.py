@@ -5,7 +5,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from .assessment import selection_paths
+from .assessment import AREAS, flash_coverage, selection_paths
 from .citations import index_patches, resolve
 from .context import HEAD_TEXT_LIMIT, MAX_CONTEXT, MAX_READS, RULES
 from .go import confirm_go
@@ -84,6 +84,20 @@ def unique_fields(pairs):
     return result
 
 
+def review_instructions(flash):
+    template = TEMPLATE.read_text(encoding="utf-8")
+    slot = "{{checked_example}}"
+    if template.count(slot) != 1:
+        raise ReviewError("Invalid review template")
+    evidence = "The lookup remains scoped to the authenticated owner."
+    if flash:
+        example = dict.fromkeys(AREAS)
+        example["security"] = evidence
+    else:
+        example = [{"area": "security", "evidence": evidence}]
+    return template.replace(slot, json.dumps(example))
+
+
 def selection_input(context, pr, available):
     """Sample only for file selection. The verdict always gets the original full patches."""
     share = SELECTION_SAMPLE_CHARS // len(context.patches)
@@ -119,7 +133,7 @@ def predict(data, provider, key, session, usage, selection_count=0):
     data["output_tokens_remaining"] = limit
     url, headers, body = provider.request(
         key,
-        "" if selection_count else TEMPLATE.read_text(encoding="utf-8"),
+        "" if selection_count else review_instructions(provider.flash),
         json.dumps(data, ensure_ascii=False, separators=(",", ":")),
         session,
         change_count=0 if selection_count else data["change_count"],
@@ -199,4 +213,6 @@ def analyze(context, pr, previous, config, check_access, usage):
     result = request_review(data)
     if set(result) == {"read"}:
         raise ReviewError("No context rounds remain")
+    if provider.flash:
+        result = flash_coverage(result)
     return resolve(result, locations)

@@ -26,7 +26,7 @@ from pilot.providers import Provider
 from pilot.worker import run
 
 from .support import CLEAN, FINDING, FIXED, HEAD, QUESTION, PilotCase, completion, event
-from .test_profiles import FLASH, SOL, response
+from .test_profiles import FLASH, FLASH_CLEAN, NO_CHECKS, SOL, response
 
 API = "github/rest-api-description/969698b2f8d0d511d3ed208a3868d0772d4f5df6"
 EXAMPLES = (
@@ -217,8 +217,8 @@ class ContractTests(PilotCase):
             self.assertNotIn("reasoning_effort", body)
             checked = TypeAdapter(CompletionCreateParamsNonStreaming).validate_python(body)
             self.assertEqual(checked["max_tokens"], maximum)
-        validated = ChatCompletion.model_validate(completion(CLEAN)).model_dump(mode="json")
-        self.assertEqual(json.loads(provider.text(validated)), CLEAN)
+        validated = ChatCompletion.model_validate(completion(FLASH_CLEAN)).model_dump(mode="json")
+        self.assertEqual(json.loads(provider.text(validated)), FLASH_CLEAN)
 
     def test_flash_selection_only_accepts_bounded_numeric_ids(self):
         provider = Provider.select({"REVIEW_PROFILE": FLASH})
@@ -262,11 +262,13 @@ class ContractTests(PilotCase):
             schema = checked["response_format"]["json_schema"]["schema"]
             Draft202012Validator.check_schema(schema)
             validator = Draft202012Validator(schema)
-            validator.validate(CLEAN)
-            validator.validate(dict(CLEAN, findings=[FINDING]))
-            validator.validate(dict(CLEAN, findings=[dict(FINDING, change_id=1)]))
-            validator.validate(dict(CLEAN, questions=[QUESTION]))
-            self.assertFalse(validator.is_valid(dict(CLEAN, follow_up=[FIXED])))
+            self.assertEqual(set(schema["properties"]["checked"]["required"]), set(NO_CHECKS))
+            validator.validate(FLASH_CLEAN)
+            validator.validate(dict(FLASH_CLEAN, checked=NO_CHECKS, questions=[QUESTION]))
+            validator.validate(dict(FLASH_CLEAN, findings=[FINDING]))
+            validator.validate(dict(FLASH_CLEAN, findings=[dict(FINDING, change_id=1)]))
+            validator.validate(dict(FLASH_CLEAN, questions=[QUESTION]))
+            self.assertFalse(validator.is_valid(dict(FLASH_CLEAN, follow_up=[FIXED])))
             *_, repeat = provider.request(
                 "fake",
                 "system",
@@ -277,30 +279,36 @@ class ContractTests(PilotCase):
                 previous_count=1,
             )
             recheck = Draft202012Validator(repeat["response_format"]["json_schema"]["schema"])
-            recheck.validate(dict(CLEAN, follow_up=[FIXED]))
-            self.assertFalse(recheck.is_valid(CLEAN))
-            self.assertFalse(recheck.is_valid(dict(CLEAN, follow_up=[dict(FIXED, id=2)])))
+            recheck.validate(dict(FLASH_CLEAN, follow_up=[FIXED]))
+            self.assertFalse(recheck.is_valid(FLASH_CLEAN))
+            self.assertFalse(recheck.is_valid(dict(FLASH_CLEAN, follow_up=[dict(FIXED, id=2)])))
             for bad in [
                 {"read": [1]},
                 {"read": ["secret.txt"]},
                 {"read": []},
                 {"read": ["policy.md"] * 4},
-                dict(CLEAN, read=["policy.md"]),
-                dict(CLEAN, findings=[{}]),
-                dict(CLEAN, findings=[dict(FINDING, line=0)]),
-                dict(CLEAN, findings=[dict(FINDING, change_id=0)]),
-                dict(CLEAN, findings=[dict(FINDING, change_id=3)]),
-                dict(CLEAN, findings=[dict(FINDING, change_id=True)]),
-                dict(CLEAN, findings=[dict(FINDING, change_id="2")]),
-                dict(CLEAN, findings=[dict(FINDING, path="src/total.py", line=2, side="new")]),
-                dict(CLEAN, findings=[FINDING] * 6),
-                dict(CLEAN, checked=[dict(CLEAN["checked"][0], evidence="x" * 501)]),
-                dict(CLEAN, questions=[QUESTION] * 4),
-                dict(CLEAN, findings=[dict(FINDING, area="misc")]),
-                dict(CLEAN, risk_basis="unknown"),
-                dict(CLEAN, blast_radius=""),
-                dict(CLEAN, follow_up=[dict(FIXED, status="ignored")]),
-                dict(CLEAN, verdict="pass"),
+                dict(FLASH_CLEAN, read=["policy.md"]),
+                dict(FLASH_CLEAN, findings=[{}]),
+                dict(FLASH_CLEAN, findings=[dict(FINDING, line=0)]),
+                dict(FLASH_CLEAN, findings=[dict(FINDING, change_id=0)]),
+                dict(FLASH_CLEAN, findings=[dict(FINDING, change_id=3)]),
+                dict(FLASH_CLEAN, findings=[dict(FINDING, change_id=True)]),
+                dict(FLASH_CLEAN, findings=[dict(FINDING, change_id="2")]),
+                dict(
+                    FLASH_CLEAN, findings=[dict(FINDING, path="src/total.py", line=2, side="new")]
+                ),
+                dict(FLASH_CLEAN, findings=[FINDING] * 6),
+                CLEAN,
+                dict(FLASH_CLEAN, checked={}),
+                dict(FLASH_CLEAN, checked=dict(NO_CHECKS, unknown=None)),
+                dict(FLASH_CLEAN, checked=dict(NO_CHECKS, ux=True)),
+                dict(FLASH_CLEAN, checked=dict(NO_CHECKS, ux="x" * 501)),
+                dict(FLASH_CLEAN, questions=[QUESTION] * 4),
+                dict(FLASH_CLEAN, findings=[dict(FINDING, area="misc")]),
+                dict(FLASH_CLEAN, risk_basis="unknown"),
+                dict(FLASH_CLEAN, blast_radius=""),
+                dict(FLASH_CLEAN, follow_up=[dict(FIXED, status="ignored")]),
+                dict(FLASH_CLEAN, verdict="pass"),
             ]:
                 self.assertFalse(validator.is_valid(bad))
 
